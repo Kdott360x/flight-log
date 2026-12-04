@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = '5ea9ea90';
+window.FW_APP_VER = 'a1bbb595';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -175,8 +175,8 @@ window.FW_APP_VER = '5ea9ea90';
         <button class="chip on" data-ks="1">THIN</button><button class="chip" data-ks="2">MED</button><button class="chip" data-ks="3">THICK</button>
         <button class="chip" id="kErase">ERASER</button><button class="chip" id="kUndo">UNDO</button><button class="chip" id="kClear">CLEAR</button>
       </div>
-      <button class="go" id="kDone">DONE · KEEP IT ON THE BOARD</button>
-      <div class="hint" id="kHint">Shows live on your board as you draw (a few seconds behind). Leave this tab without DONE and it comes off. Only your board, never her app.</div>
+      <button class="go" id="kDone">DONE · KEEP IT UP 1 MIN</button>
+      <div class="hint" id="kHint">Shows live on your board as you draw (a few seconds behind). DONE keeps it up for 1 minute; leave this tab without DONE and it comes off. Only your board, never her app.</div>
       <div class="out" id="kOut"></div>
     </div>
   </div>
@@ -572,7 +572,10 @@ const FlightBoard = (() => {
     const catMs = kind === 'message' && st.msg && st.msg.cat ? showMs(resolveCat(st.msg.cat, st.msg.id), W, 2) + 600 : 0;
     st.announceKind = kind; st.announceStart = Date.now(); st.announceUntil = Date.now() + Math.max(ANNOUNCE_MS, catMs);
     // she just drew it live and tapped Send: it's already on screen, so keep showing the drawing with no MESSAGE! intro
-    if (kind === 'message' && st.drawing && Date.now() - (st.liveSeen || 0) < 60000) { st.announceUntil = 0; st.holdDrawing = Date.now() + 15000; }
+    if (kind === 'message' && st.drawing) {         // a drawing holds the screen for its 1 minute (the server drops it after that)
+      st.holdDrawing = st.announceUntil + 60000 - ANNOUNCE_MS;
+      if (Date.now() - (st.liveSeen || 0) < 60000) { st.announceUntil = 0; st.holdDrawing = Date.now() + 60000; }
+    }
     st.takeoverUntil = Date.now() + (kind === 'visit' && st.visit && st.visit.kind === 'here' ? 5 * 60000 : TAKEOVER_MS);   // "I'm here": 5 min or Kodi's OK
   }
   const herUrgent = () => st.state === 'air' || (st.visit && (st.visit.kind === 'way' || st.visit.kind === 'here'));
@@ -1067,7 +1070,7 @@ setInterval(() => {
 $('kDone').onclick = () => {
   if (!kGrid.some(v => v)) return out('kOut', 'draw something first', true);
   kDoneNow = true; out('kOut', 'saving…');
-  run('saveOwnerDrawing', kHex()).then(r => { take(r); refreshMirror(); kDrawn = false; kSid = ''; kAt = 0; out('kOut', '> on your board until you change the override (OVERRIDE → MY DRAWING brings it back)'); })
+  run('saveOwnerDrawing', kHex()).then(r => { take(r); refreshMirror(); kDrawn = false; kSid = ''; kAt = 0; out('kOut', '> on your board for 1 minute (OVERRIDE → MY DRAWING brings it back)'); })
     .catch(e => { kDoneNow = false; out('kOut', e.message, true); });
 };
 
