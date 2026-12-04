@@ -12,6 +12,19 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
+window.FW_APP_VER = '840f74ce';
+(function () {
+  function check() {
+    fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j.v || j.v === window.FW_APP_VER) return;
+      var u = new URL(location.href); if (u.searchParams.get('v') === j.v) return;
+      u.searchParams.set('v', j.v); location.replace(u.toString());
+    }).catch(function () {});
+  }
+  check(); document.addEventListener('visibilitychange', function () { if (!document.hidden) check(); });
+})();
+</script>
+<script>
 // Stand-in for google.script.run when the page is not served by Google: same call style, sent to the web app's doPost.
 (function () {
   function runner(h) {
@@ -151,7 +164,7 @@
     </div>
     <div class="btns">
       <button id="send">Send</button>
-      <button id="justCat" class="ghost">Just Otto 🐈</button>
+      <button id="justCat" class="ghost">Send Otto 🐈</button>
     </div>
     <div class="current" id="current"></div>
     <div class="msg" id="mmsg"></div>
@@ -463,7 +476,8 @@ const FlightBoard = (() => {
       }
       if (keys.visit && keys.visit !== prevKeys.visit) herUpdate('visit');
       // Kodi just changed the board (override, release, or OK on "I'm here"): that wins over her takeover right away
-      if (keys.board && prevKeys.board && keys.board !== prevKeys.board) { st.takeoverUntil = 0; st.announceUntil = 0; }
+      if (keys.board && prevKeys.board && keys.board !== prevKeys.board) { st.takeoverUntil = 0; st.announceUntil = 0;
+        if (st.board && !st.board.alarmStop && !st.board.alarmTest) st.morningUntil = 0; }   // an override ends the morning view
     }
     st.keys = keys; st.first = false;
   }
@@ -495,6 +509,8 @@ const FlightBoard = (() => {
     if (ownerLock() && !st.privateView) { if (kind === 'message') st.unseen = true; return; }
     const catMs = kind === 'message' && st.msg && st.msg.cat ? showMs(resolveCat(st.msg.cat, st.msg.id), W, 2) + 600 : 0;
     st.announceKind = kind; st.announceStart = Date.now(); st.announceUntil = Date.now() + Math.max(ANNOUNCE_MS, catMs);
+    // she just drew it live and tapped Send: it's already on screen, so keep showing the drawing with no MESSAGE! intro
+    if (kind === 'message' && st.drawing && Date.now() - (st.liveSeen || 0) < 60000) { st.announceUntil = 0; st.holdDrawing = Date.now() + 15000; }
     st.takeoverUntil = Date.now() + (kind === 'visit' && st.visit && st.visit.kind === 'here' ? 5 * 60000 : TAKEOVER_MS);   // "I'm here": 5 min or Kodi's OK
   }
   const herUrgent = () => st.state === 'air' || (st.visit && (st.visit.kind === 'way' || st.visit.kind === 'here'));
@@ -555,7 +571,7 @@ const FlightBoard = (() => {
     else textCenter(48, 'SEE YOU SOON', C.WHITE);
   }
   // Live drawing: while she has the Draw pad open, the board shows it as she draws (a little behind), with a blinking LIVE dot
-  function setLive(v) { st.live = v && v.grid && v.grid.length === W * H ? { grid: v.grid, got: Date.now() } : null; }
+  function setLive(v) { st.live = v && v.grid && v.grid.length === W * H ? { grid: v.grid, got: Date.now() } : null; if (st.live) st.liveSeen = Date.now(); }
   function liveOn(now) { return !!(st.live && now - st.live.got < 20000); }   // nothing heard for 20 s: back to normal
   function liveScreen(now) {
     const g = st.live.grid;
@@ -597,7 +613,8 @@ const FlightBoard = (() => {
     if (!shown) text(0, 45, 'NOTHING ELSE TODAY', C.DIM);
   }
   function weatherScreen() {
-    const wx = st.board.weather; if (!wx) { textCenter(28, 'NO WEATHER YET', C.DIM); return; }
+    const wx = st.board.weather;
+    if (!wx) { if (st.board.hasCity === false) { textCenter(20, 'SET A CITY', C.AMBER); textCenter(32, 'IN SETUP', C.DIM); } else textCenter(28, 'WEATHER LOADING', C.DIM); return; }
     weatherIcon(wx.icon, 2, 6, 3); text(50, 4, String(wx.temp), C.WHITE, 3); text(50 + textW(String(wx.temp), 3), 4, 'ø', C.WHITE, 2);
     text(50, 32, String(wx.desc).slice(0, 13), C.AMBER); text(50, 43, `H ${wx.hi}  L ${wx.lo}`, C.WHITE); text(50, 54, `RAIN ${wx.rain}%`, C.BLUE);
   }
@@ -650,12 +667,13 @@ const FlightBoard = (() => {
     bottomLine(`YEAR ${k(s.year.flights)} FLTS ${k(s.year.miles)} MI ${s.year.cities} CITIES` + (s.year.topRoute ? ' TOP ' + s.year.topRoute : ''), C.AMBER, 56);
   }
   // Morning alarm: warm sunrise glow, then the wake screen
-  // TEST ALARM speed-runs it: the 10-minute sunrise in 25 s (same colours and curve), 30 s of the wake screen, then 10 s of the day report
-  const TEST_SUN = 25000, TEST_WAKE = 30000, TEST_MS = TEST_SUN + TEST_WAKE + 10000;
+  // TEST ALARM speed-runs it: the 10-minute sunrise in 25 s (same colours and curve), then 30 s of the wake screen.
+  // However the alarm ends (stopped, or ran out), the board then holds a morning view for 10 minutes: weather, then the day.
+  const TEST_SUN = 25000, TEST_WAKE = 30000, TEST_MS = TEST_SUN + TEST_WAKE, MORNING_MS = 10 * 60000;
   const hm = t => { const [h, m] = String(t || '07:00').split(':').map(Number); return h * 60 + m; };
   function alarmPhase(now) {
     const b = st.board; if (!b || st.privateView) return '';
-    if (now < st.alarmTestUntil) { const t = now - (st.alarmTestUntil - TEST_MS); return t < TEST_SUN ? 'sunrise' : t < TEST_SUN + TEST_WAKE ? 'wake' : 'day'; }
+    if (now < st.alarmTestUntil) { const t = now - (st.alarmTestUntil - TEST_MS); return t < TEST_SUN ? 'sunrise' : 'wake'; }
     const a = b.alarm; if (!a || !a.on || b.alarmStop) return '';
     const d = new Date(now); if (!a.days.includes(d.getDay())) return '';
     const mins = d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60, at = hm(a.time);
@@ -716,17 +734,19 @@ const FlightBoard = (() => {
     if (forced) { forced(now); return; }
     if (st.state === 'boot') { logo(30, 22); textCenter(36, 'CONNECTING...', C.DIM); return; }
     const ph = alarmPhase(now);
-    if (ph === 'sunrise') { const at = now < st.alarmTestUntil ? (now - (st.alarmTestUntil - TEST_MS)) / TEST_SUN : 1 - (hm(st.board.alarm.time) - (new Date(now).getHours() * 60 + new Date(now).getMinutes() + new Date(now).getSeconds() / 60)) / 10;
+    if (ph === 'sunrise') { st.lastPh = ph; const at = now < st.alarmTestUntil ? (now - (st.alarmTestUntil - TEST_MS)) / TEST_SUN : 1 - (hm(st.board.alarm.time) - (new Date(now).getHours() * 60 + new Date(now).getMinutes() + new Date(now).getSeconds() / 60)) / 10;
                             sunriseScreen(now, Math.max(.05, Math.min(1, at))); return; }
-    if (ph === 'wake') { wakeScreen(now); return; }
-    if (ph === 'day') { dayScreen(now); return; }
-    const live = liveOn(now);
-    if (inNight(now) && !(st.board.night.wakeForHer && (live || now < st.announceUntil || now < st.takeoverUntil))) { nightScreen(now); return; }
+    if (ph === 'wake') { st.lastPh = ph; wakeScreen(now); return; }
+    if (st.lastPh && !ph) { st.morningStart = now; st.morningUntil = now + MORNING_MS; }   // alarm just ended
+    st.lastPh = ph;
+    const live = liveOn(now), morning = now < (st.morningUntil || 0);
+    if (inNight(now) && !morning && !(st.board.night.wakeForHer && (live || now < st.announceUntil || now < st.takeoverUntil))) { nightScreen(now); return; }
     if (live) { liveScreen(now); return; }
     const owner = showOwnerNow(now);
     const key = [now < st.announceUntil, owner, now < st.interludeUntil, Math.floor(now / SLOT_MS)].join();
     if (key !== lastKey) { scrollX = W; lastKey = key; }
     if (now < st.announceUntil) { announceScreen(now); return; }
+    if (morning) { if (Math.floor((now - st.morningStart) / SLOT_MS) % 2) dayScreen(now); else weatherScreen(); cornerIcons(); return; }
     if (owner) {
       const list = st.board.screens, s = list[Math.floor(now / SLOT_MS) % list.length];
       if (s === 'day') dayScreen(now); else if (s === 'weather') weatherScreen(); else if (s === 'stocks') stocksScreen(now);
@@ -739,7 +759,7 @@ const FlightBoard = (() => {
     if (!st.visit || st.visit.kind !== 'here') list.push('flight');
     if (st.msg && st.msg.text) list.push('message');
     if (st.drawing) list.push('drawing');
-    const s = list[Math.floor(now / SLOT_MS) % list.length];
+    const s = now < (st.holdDrawing || 0) && st.drawing ? 'drawing' : list[Math.floor(now / SLOT_MS) % list.length];
     if (s === 'visit') visitScreen(now); else if (s === 'message') messageScreen(now); else if (s === 'drawing') drawingScreen(); else flightScreen(now);
   }
 
@@ -1231,7 +1251,7 @@ setInterval(() => {
   if (liveOff || liveBusy || !drawn || !$('pin').value) return;
   const hex = Array.from(grid, v => v.toString(16)).join('');
   if (hex === liveSent && Date.now() - liveAt < 8000) return;
-  if (!liveAt) $('liveNote').textContent = "🔴 Live on Kodi's board. Tap Send to leave it there, or close to stop.";
+  if (!liveAt) $('liveNote').textContent = "🔴 Live on Kodi's board as you draw. No need to send. Send just keeps it up after you close.";
   liveSent = hex; liveAt = Date.now(); liveCall(hex, liveSid);
 }, 1200);
 let sendingNow = false;   // Send closes the pad, and the server already ends the live drawing for that
@@ -1257,7 +1277,7 @@ function pickCat(id) {
   catChoice = id;
   document.querySelectorAll('#catPicker .tool').forEach(b => b.classList.toggle('sel', b.dataset.cat === id));
 }
-[['', 'No cat'], ...FlightBoard.anims.map(a => [a.id, (CAT_EMOJI[a.id] || '') + ' ' + a.label]), ['random', '🎲 Surprise me']].forEach(([id, label]) => {
+[['', 'No cat'], ...FlightBoard.anims.map(a => [a.id, (CAT_EMOJI[a.id] || '') + ' ' + a.label])].forEach(([id, label]) => {
   const b = document.createElement('button'); b.className = 'tool' + (id === '' ? ' sel' : ''); b.dataset.cat = id; b.textContent = label;
   b.onclick = () => pickCat(id); $('catPicker').appendChild(b);
 });
@@ -1283,7 +1303,7 @@ function ottoBusy(cat) {
     if (left > 0) { $('justCat').textContent = '🐾 Otto\'s on the board… ' + left + 's'; $('justCat').classList.add('busy'); return; }
     clearInterval(ottoTimer); $('justCat').textContent = 'Otto delivered ✓';
     document.querySelectorAll('#catPicker .tool').forEach(b => b.classList.remove('busy'));
-    setTimeout(() => { if (ottoUntil <= Date.now()) { $('justCat').textContent = 'Just Otto 🐈'; $('justCat').classList.remove('busy'); } }, 2500);
+    setTimeout(() => { if (ottoUntil <= Date.now()) { $('justCat').textContent = 'Send Otto 🐈'; $('justCat').classList.remove('busy'); } }, 2500);
   };
   tick(); ottoTimer = setInterval(tick, 250);
 }
