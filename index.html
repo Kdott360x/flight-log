@@ -87,7 +87,6 @@
   #mirrorNote:empty { display:none; }
   .cats { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
   .cats .tool { padding:6px 9px; }
-  #catPreview { width:100%; aspect-ratio:2/1; display:none; border-radius:6px; background:#050505; margin-top:10px; }
   .current { font-size:14px; color:var(--dim); margin-top:10px; }
   .current b { color:var(--text); font-weight:600; }
 </style>
@@ -136,7 +135,6 @@
     <input id="mtext" maxlength="80" placeholder="miss you! 💛" style="margin-top:8px">
     <label style="margin-top:12px">🐈 Add the orange cat</label>
     <div class="cats" id="catPicker"></div>
-    <canvas id="catPreview"></canvas>
     <button class="tool" id="drawToggle" style="margin-top:12px">✏️ Draw something</button>
     <div id="drawWrap">
       <canvas id="pad"></canvas>
@@ -1093,22 +1091,12 @@ function send(text, cat, drawing) {
     .withFailureHandler(err => { $('mmsg').className = 'msg err'; $('mmsg').textContent = err.message; })
     .sendMessage($('pin').value, text, cat, drawing || '');
 }
-// ---- cat picker with a live preview (same art and code as the board) ----
+// ---- cat picker (the chip she taps is the whole picker; no preview, Kodi's call) ----
 const CAT_EMOJI = { walk:'🚶', chase:'🧶', nap:'💤', stretch:'🙆', swish:'〰️', hearts:'💕', suitcase:'🧳', plane:'✈️', blink:'😺' };
-let catChoice = '', catTimer = null;
+let catChoice = '';
 function pickCat(id) {
   catChoice = id;
   document.querySelectorAll('#catPicker .tool').forEach(b => b.classList.toggle('sel', b.dataset.cat === id));
-  clearInterval(catTimer); $('catPreview').style.display = id ? 'block' : 'none';
-  if (!id) return;
-  const c = $('catPreview'); c.width = (c.clientWidth || 340) * 2; c.height = c.width / 2;
-  const t0 = Date.now();
-  let shown = id === 'random' ? FlightBoard.ANIM_IDS[0] : id, k = 0;
-  catTimer = setInterval(() => {
-    const t = Date.now() - t0;
-    if (id === 'random') shown = FlightBoard.ANIM_IDS[Math.floor(t / 2500) % FlightBoard.ANIM_IDS.length];
-    FlightBoard.renderStill(c, () => FlightBoard.drawCat(shown, t, 0, 0, 128, 64), Date.now());
-  }, 50);
 }
 [['', 'No cat'], ...FlightBoard.anims.map(a => [a.id, (CAT_EMOJI[a.id] || '') + ' ' + a.label]), ['random', '🎲 Surprise me']].forEach(([id, label]) => {
   const b = document.createElement('button'); b.className = 'tool' + (id === '' ? ' sel' : ''); b.dataset.cat = id; b.textContent = label;
