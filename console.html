@@ -102,7 +102,8 @@
 
   <!-- LIVE -->
   <div class="pane on" id="p-live">
-    <div class="box"><div class="h">HER</div><div id="herNow" class="kv"></div><div id="herBar"></div></div>
+    <div class="box"><div class="h">HER</div><div id="herNow" class="kv"></div><div id="herBar"></div>
+      <button class="go green" id="okHere" style="display:none">OK 👍 SHE'S HERE · CLEAR THE BOARD</button><div id="okOut" class="hint"></div></div>
     <div class="box"><div class="h">BOARD</div><div id="boardNow" class="kv"></div></div>
     <div class="box"><div class="h">STATS</div><div id="statsNow" class="kv"></div></div>
   </div>
@@ -150,10 +151,10 @@
   <!-- CAT -->
   <div class="pane" id="p-cat">
     <div class="box">
-      <div class="h">CAT VISIT → HER APP</div>
+      <div class="h">OTTO VISIT → HER APP</div>
       <div class="chips" id="acts"></div>
       <input id="cNote" maxlength="80" placeholder="note it carries (optional)" style="margin-top:10px">
-      <button class="go" id="catGo">SEND THE CAT</button>
+      <button class="go" id="catGo">SEND OTTO</button>
       <div class="hint">Waits until she opens the app, plays ~30 s, leaves.</div>
       <div class="out" id="catOut"></div>
     </div>
@@ -445,7 +446,7 @@ const FlightBoard = (() => {
     st.board = d.board || null; st.privateView = !!d.privateView; st.place = d.place || null;
     if (st.board && st.board.alarmTest && !st.alarmTestSeen) { st.alarmTestSeen = true; st.alarmTestUntil = Date.now() + 60000; }
     if (st.board && !st.board.alarmTest) st.alarmTestSeen = false;
-    const keys = { msg: m ? m.id : '', visit: d.visit ? d.visit.kind + d.visit.setUtc : '', rev: d.flightsRev || '' };
+    const keys = { msg: m ? m.id : '', visit: d.visit ? d.visit.kind + d.visit.setUtc : '', rev: d.flightsRev || '', board: d.board ? d.board.rev || '' : '' };
     if (!st.first) {
       if (prev === 'next' && st.state === 'air') herUpdate('takeoff');
       if (prev === 'air' && st.state !== 'air') herUpdate('landed');
@@ -455,6 +456,8 @@ const FlightBoard = (() => {
         else herUpdate('message');
       }
       if (keys.visit && keys.visit !== prevKeys.visit) herUpdate('visit');
+      // Kodi just changed the board (override, release, or OK on "I'm here"): that wins over her takeover right away
+      if (keys.board && prevKeys.board && keys.board !== prevKeys.board) { st.takeoverUntil = 0; st.announceUntil = 0; }
     }
     st.keys = keys; st.first = false;
   }
@@ -485,7 +488,8 @@ const FlightBoard = (() => {
   function herUpdate(kind) {
     if (ownerLock() && !st.privateView) { if (kind === 'message') st.unseen = true; return; }
     const catMs = kind === 'message' && st.msg && st.msg.cat ? showMs(resolveCat(st.msg.cat, st.msg.id), W, 2) + 600 : 0;
-    st.announceKind = kind; st.announceStart = Date.now(); st.announceUntil = Date.now() + Math.max(ANNOUNCE_MS, catMs); st.takeoverUntil = Date.now() + TAKEOVER_MS;
+    st.announceKind = kind; st.announceStart = Date.now(); st.announceUntil = Date.now() + Math.max(ANNOUNCE_MS, catMs);
+    st.takeoverUntil = Date.now() + (kind === 'visit' && st.visit && st.visit.kind === 'here' ? 5 * 60000 : TAKEOVER_MS);   // "I'm here": 5 min or Kodi's OK
   }
   const herUrgent = () => st.state === 'air' || (st.visit && (st.visit.kind === 'way' || st.visit.kind === 'here'));
   function showOwnerNow(now) {
@@ -729,7 +733,7 @@ const FlightBoard = (() => {
   // Render one still frame of a specific screen (used for the cat picker preview and the README previews)
   function renderStill(canvas, fn, t) { forced = fn; frame(t || Date.now()); forced = null; paint(canvas); }
 
-  return { W, H, mount, setFeed, paint, frame, renderStill, drawCat, clear, ANIM_IDS, anims: CATS.anims, state: st,
+  return { showMs, W, H, mount, setFeed, paint, frame, renderStill, drawCat, clear, ANIM_IDS, anims: CATS.anims, state: st,
     screens: { flightScreen, messageScreen, visitScreen, drawingScreen, announceScreen, dayScreen, weatherScreen, stocksScreen, mapScreen, statsScreen, wakeScreen, sunriseScreen, nightScreen } };
 })();
 </script>
@@ -768,6 +772,9 @@ function renderLive() {
     h.visit && ['coming over', `<span class="ok">${h.visit.kind === 'way' ? 'on her way · eta ' + tm(h.visit.etaUtc) : h.visit.kind === 'here' ? "she's here" : 'heading over soon'}</span>`],
     h.message && ['her message', esc(h.message.text || (h.message.drawing ? '[drawing]' : '[cat]'))],
     f && f.track && ['track', `<a href="${f.track}" target="_blank" rel="noopener">flightaware ↗</a>`]]);
+  const here = h.visit && h.visit.kind === 'here';
+  $('okHere').style.display = here ? '' : 'none';
+  $('okHere').textContent = here ? `OK 👍 ${String(h.name || 'SHE').toUpperCase()}'S HERE · CLEAR THE BOARD` : '';
   $('herBar').innerHTML = f && h.state === 'air' ? `<div class="bar2"><i style="width:${Math.round((f.progress || 0) * 100)}%"></i></div><div class="hint">${Math.round((f.progress || 0) * 100)}% · lands ${tm(f.arrUtc)}</div>` : '';
   const hb = data.health, b = data.board;
   $('hbDot').className = 'dot ' + (hb ? (hb.online ? 'on' : 'off') : '');
@@ -836,10 +843,10 @@ document.querySelectorAll('#steal .chip').forEach(c => c.onclick = () => { out('
 $('giveBack').onclick = () => run('stealButton', '').then(r => { take(r); out('stealOut', '> given back'); }).catch(e => out('stealOut', e.message, true));
 function renderCat() {
   const last = (data.catSent || [])[data.catSent.length - 1];
-  if (last && !$('catOut').textContent.startsWith('>')) out('catOut', last.seenUtc ? `last cat (${ACTS[last.act] || last.act}): seen ${ago(last.seenUtc)}` : `last cat: waiting · sent ${ago(last.sentUtc)}`);
+  if (last && !$('catOut').textContent.startsWith('>')) out('catOut', last.seenUtc ? `last otto visit (${ACTS[last.act] || last.act}): seen ${ago(last.seenUtc)}` : `last otto visit: waiting · sent ${ago(last.sentUtc)}`);
   const st = data.stealOn;
   $('steal').style.display = st ? 'none' : ''; $('giveBack').style.display = st ? '' : 'none';
-  if (st) out('stealOut', `> cat has her ${st.which === 'both' ? 'SEND + DRAW' : st.which.toUpperCase()} · auto-return ${tm(st.untilUtc)}`);
+  if (st) out('stealOut', `> otto has her ${st.which === 'both' ? 'SEND + DRAW' : st.which.toUpperCase()} · auto-return ${tm(st.untilUtc)}`);
 }
 
 // ---- LOG ----
@@ -885,6 +892,8 @@ function take(r) {
     $('oText').value = board.text || ''; $('oLock').checked = !!board.lock; paintScr(); renderSetup(); FlightBoard.mount($('mirror')); }
   renderLive(); renderCat(); refreshMirror();
 }
+$('okHere').onclick = () => { out('okOut', 'clearing…');
+  run('ackVisit').then(r => { take(r); out('okOut', '> cleared. she sees that you saw it'); }).catch(e => out('okOut', e.message, true)); };
 function refreshMirror() { run('getMirror').then(d => FlightBoard.setFeed(d)).catch(() => {}); }
 function load() {
   run('getFlights').then(take).catch(e => { $('pinBox').style.display = ''; out('pinOut', e.message, true); });

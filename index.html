@@ -73,6 +73,7 @@
   .sw.sel { border-color:#fff; }
   .tool { width:auto; margin:0; padding:6px 10px; font-size:14px; font-weight:500; background:transparent; color:var(--text); border:1px solid var(--line); border-radius:8px; }
   .tool.sel { border-color:var(--accent); color:var(--accent); }
+  .busy { opacity:.55; }
   #drawWrap { display:none; } #drawWrap.open { display:block; }
   .mirror { position:sticky; top:0; z-index:5; margin:0 -16px 14px; padding:max(8px, env(safe-area-inset-top)) 16px 8px;
             background:rgba(14,20,32,.94); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); border-bottom:1px solid var(--line); }
@@ -133,7 +134,7 @@
   <div class="card">
     <div class="meta">Message on the desk</div>
     <input id="mtext" maxlength="80" placeholder="miss you! 💛" style="margin-top:8px">
-    <label style="margin-top:12px">🐈 Add the orange cat</label>
+    <label style="margin-top:12px">🐈 Add Otto</label>
     <div class="cats" id="catPicker"></div>
     <button class="tool" id="drawToggle" style="margin-top:12px">✏️ Draw something</button>
     <div id="drawWrap">
@@ -150,7 +151,7 @@
     </div>
     <div class="btns">
       <button id="send">Send</button>
-      <button id="justCat" class="ghost">Just the cat 🐈</button>
+      <button id="justCat" class="ghost">Just Otto 🐈</button>
     </div>
     <div class="current" id="current"></div>
     <div class="msg" id="mmsg"></div>
@@ -450,7 +451,7 @@ const FlightBoard = (() => {
     st.board = d.board || null; st.privateView = !!d.privateView; st.place = d.place || null;
     if (st.board && st.board.alarmTest && !st.alarmTestSeen) { st.alarmTestSeen = true; st.alarmTestUntil = Date.now() + 60000; }
     if (st.board && !st.board.alarmTest) st.alarmTestSeen = false;
-    const keys = { msg: m ? m.id : '', visit: d.visit ? d.visit.kind + d.visit.setUtc : '', rev: d.flightsRev || '' };
+    const keys = { msg: m ? m.id : '', visit: d.visit ? d.visit.kind + d.visit.setUtc : '', rev: d.flightsRev || '', board: d.board ? d.board.rev || '' : '' };
     if (!st.first) {
       if (prev === 'next' && st.state === 'air') herUpdate('takeoff');
       if (prev === 'air' && st.state !== 'air') herUpdate('landed');
@@ -460,6 +461,8 @@ const FlightBoard = (() => {
         else herUpdate('message');
       }
       if (keys.visit && keys.visit !== prevKeys.visit) herUpdate('visit');
+      // Kodi just changed the board (override, release, or OK on "I'm here"): that wins over her takeover right away
+      if (keys.board && prevKeys.board && keys.board !== prevKeys.board) { st.takeoverUntil = 0; st.announceUntil = 0; }
     }
     st.keys = keys; st.first = false;
   }
@@ -490,7 +493,8 @@ const FlightBoard = (() => {
   function herUpdate(kind) {
     if (ownerLock() && !st.privateView) { if (kind === 'message') st.unseen = true; return; }
     const catMs = kind === 'message' && st.msg && st.msg.cat ? showMs(resolveCat(st.msg.cat, st.msg.id), W, 2) + 600 : 0;
-    st.announceKind = kind; st.announceStart = Date.now(); st.announceUntil = Date.now() + Math.max(ANNOUNCE_MS, catMs); st.takeoverUntil = Date.now() + TAKEOVER_MS;
+    st.announceKind = kind; st.announceStart = Date.now(); st.announceUntil = Date.now() + Math.max(ANNOUNCE_MS, catMs);
+    st.takeoverUntil = Date.now() + (kind === 'visit' && st.visit && st.visit.kind === 'here' ? 5 * 60000 : TAKEOVER_MS);   // "I'm here": 5 min or Kodi's OK
   }
   const herUrgent = () => st.state === 'air' || (st.visit && (st.visit.kind === 'way' || st.visit.kind === 'here'));
   function showOwnerNow(now) {
@@ -734,7 +738,7 @@ const FlightBoard = (() => {
   // Render one still frame of a specific screen (used for the cat picker preview and the README previews)
   function renderStill(canvas, fn, t) { forced = fn; frame(t || Date.now()); forced = null; paint(canvas); }
 
-  return { W, H, mount, setFeed, paint, frame, renderStill, drawCat, clear, ANIM_IDS, anims: CATS.anims, state: st,
+  return { showMs, W, H, mount, setFeed, paint, frame, renderStill, drawCat, clear, ANIM_IDS, anims: CATS.anims, state: st,
     screens: { flightScreen, messageScreen, visitScreen, drawingScreen, announceScreen, dayScreen, weatherScreen, stocksScreen, mapScreen, statsScreen, wakeScreen, sunriseScreen, nightScreen } };
 })();
 </script>
@@ -1188,7 +1192,8 @@ function renderMsg(m) {
 function send(text, cat, drawing) {
   $('mmsg').className = 'msg'; $('mmsg').textContent = '';
   google.script.run
-    .withSuccessHandler(r => { render(r); $('mmsg').textContent = (text || cat || drawing) ? 'Sent ✓' : 'Cleared'; })
+    .withSuccessHandler(r => { render(r); $('mmsg').textContent = (text || cat || drawing) ? 'Sent ✓' : 'Cleared';
+      if (cat && !text && !drawing) ottoBusy(cat); })
     .withFailureHandler(err => { $('mmsg').className = 'msg err'; $('mmsg').textContent = err.message; })
     .sendMessage($('pin').value, text, cat, drawing || '');
 }
@@ -1207,10 +1212,28 @@ function pickCat(id) {
 $('send').onclick = () => {
   const t = $('mtext').value.trim(), c = catChoice, d = drawingHex();
   if (!t && !c && !d) return;
+  if (!t && c && !d && ottoUntil > Date.now()) return ottoNag();
   send(t, c, d); $('mtext').value = ''; pickCat('');
   grid.fill(0); drawn = false; paint(); $('drawWrap').classList.remove('open');
 };
-$('justCat').onclick = () => { send('', catChoice || 'random'); pickCat(''); };
+$('justCat').onclick = () => { if (ottoUntil > Date.now()) return ottoNag(); send('', catChoice || 'random'); pickCat(''); };
+// Otto (the cat) on his own sneaks onto the board for a few seconds. While he's out there, his buttons say so,
+// so she can see it worked and doesn't send him again and again.
+let ottoUntil = 0, ottoTimer = null;
+function ottoBusy(cat) {
+  const ms = (cat === 'random' || cat === true ? 10000 : FlightBoard.showMs(cat, FlightBoard.W, 1)) + 1200;
+  ottoUntil = Date.now() + ms; clearInterval(ottoTimer);
+  document.querySelectorAll('#catPicker .tool').forEach(b => b.classList.add('busy'));
+  const tick = () => {
+    const left = Math.ceil((ottoUntil - Date.now()) / 1000);
+    if (left > 0) { $('justCat').textContent = '🐾 Otto\'s on the board… ' + left + 's'; $('justCat').classList.add('busy'); return; }
+    clearInterval(ottoTimer); $('justCat').textContent = 'Otto delivered ✓';
+    document.querySelectorAll('#catPicker .tool').forEach(b => b.classList.remove('busy'));
+    setTimeout(() => { if (ottoUntil <= Date.now()) { $('justCat').textContent = 'Just Otto 🐈'; $('justCat').classList.remove('busy'); } }, 2500);
+  };
+  tick(); ottoTimer = setInterval(tick, 250);
+}
+function ottoNag() { $('mmsg').className = 'msg'; $('mmsg').textContent = 'Otto is busy on the board right now 🐾'; }
 
 // ---- quick "flying now" ----
 let qMin = 120;
@@ -1240,8 +1263,8 @@ function visitCall(kind, eta, etaIso) {
 }
 document.querySelectorAll('[data-visit]').forEach(b => b.onclick = () => visitCall(b.dataset.visit));
 document.querySelectorAll('[data-eta]').forEach(b => b.onclick = () => visitCall('way', +b.dataset.eta));
-function renderVisit(v) {
-  if (!v) { $('visitNow').textContent = ''; return; }
+function renderVisit(v, ack) {
+  if (!v) { $('visitNow').innerHTML = ack ? '<b>' + (ack.by || 'Kodi').replace(/</g, '&lt;') + ' saw it 👍</b> ' + new Date(ack.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''; return; }
   const words = { soon: 'Heading over soon', way: 'On my way, there ~' + new Date(v.etaUtc).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), here: "I'm here!" };
   $('visitNow').innerHTML = 'Showing now: <b>' + words[v.kind] + '</b> <a href="#" id="visitClear" style="color:var(--red);margin-left:6px">clear</a>';
   $('visitClear').onclick = ev => { ev.preventDefault(); visitCall(''); };
@@ -1262,7 +1285,7 @@ function render(res) {
   renderMsg(res.message);
   if (res.board && VIEW !== 'app') { window.top.location.href = 'console.html'; return; }   // Kodi's PIN -> the console
   renderFrom(res.fromOwner);
-  renderVisit(res.visit);
+  renderVisit(res.visit, res.visitAck);
   renderCat(res);
   $('icsUrl').placeholder = res.scheduleLink ? 'Linked ✓ (paste a new link to change)' : 'webcal://…';
   $('who').textContent = res.name ? '· ' + res.name : '';
