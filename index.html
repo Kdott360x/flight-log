@@ -1,0 +1,1331 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="theme-color" content="#0e1420">
+<title>Flight Log</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<script src="config.js"></script>
+<script>
+// Stand-in for google.script.run when the page is not served by Google: same call style, sent to the web app's doPost.
+(function () {
+  function runner(h) {
+    return new Proxy({}, { get: function (_, k) {
+      if (k === 'withSuccessHandler') return function (f) { return runner(Object.assign({}, h, { ok: f })); };
+      if (k === 'withFailureHandler') return function (f) { return runner(Object.assign({}, h, { bad: f })); };
+      if (k === 'withUserObject') return function (o) { return runner(Object.assign({}, h, { uo: o })); };
+      return function () {
+        var args = Array.prototype.slice.call(arguments);
+        var fail = function (e) { if (h.bad) h.bad(e instanceof Error ? e : new Error(String(e)), h.uo); else console.error(e); };
+        if (!window.FW_API) return fail(new Error('App not connected yet: config.js has no web app URL'));
+        fetch(window.FW_API, { method: 'POST', body: JSON.stringify({ fn: k, args: args }) })
+          .then(function (r) { if (!r.ok) throw new Error('Server error ' + r.status); return r.json(); })
+          .then(function (d) { if (d.error) throw new Error(d.error); if (h.ok) h.ok(d.ok, h.uo); })
+          .catch(function (e) { fail(/Failed to fetch|Load failed|NetworkError/.test(e.message) ? new Error('No connection. Try again in a moment.') : e); });
+      };
+    } });
+  }
+  window.google = { script: { run: runner({}) } };
+})();
+</script>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Flight Log">
+<style>
+  :root { --bg:#0e1420; --card:#18212f; --line:#2a3546; --text:#eef2f7; --dim:#8b98ab; --accent:#ffb347; --red:#ff6b6b; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px -apple-system, system-ui, sans-serif;
+         padding:max(16px, env(safe-area-inset-top)) 16px 40px; }
+  h1 { font-size:22px; margin:8px 0 16px; }
+  h1 span { color:var(--accent); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:16px; }
+  label { display:block; font-size:13px; color:var(--dim); margin:12px 0 4px; }
+  input { width:100%; font-size:17px; padding:11px 12px; border-radius:10px; border:1px solid var(--line);
+          background:#0f1724; color:var(--text); -webkit-appearance:none; }
+  .row { display:flex; gap:10px; } .row > div { flex:1; min-width:0; }
+  .upper { text-transform:uppercase; }
+  .hint { font-size:12px; color:var(--dim); margin-top:4px; min-height:14px; }
+  button { width:100%; margin-top:18px; padding:14px; font-size:17px; font-weight:600; border:0; border-radius:12px;
+           background:var(--accent); color:#1b1206; }
+  button:disabled { opacity:.5; }
+  .msg { margin-top:10px; font-size:14px; min-height:18px; }
+  .err { color:var(--red); }
+  .flight { display:flex; align-items:center; gap:12px; padding:12px 0; border-top:1px solid var(--line); }
+  .flight:first-child { border-top:0; }
+  .route { font-weight:700; font-size:18px; letter-spacing:.5px; }
+  .meta { font-size:13px; color:var(--dim); }
+  .del { width:auto; margin:0 0 0 auto; padding:8px 12px; font-size:14px; background:transparent; color:var(--red); border:1px solid var(--line); }
+  .past { opacity:.45; }
+  .now { color:var(--accent); font-size:12px; font-weight:700; }
+  .cat { display:flex; align-items:center; gap:10px; margin-top:12px; padding:10px 12px; border:1px solid var(--line);
+         border-radius:10px; font-size:15px; }
+  .cat.on { border-color:var(--accent); background:#2a1d0c; }
+  .cat input { width:20px; height:20px; -webkit-appearance:checkbox; appearance:auto; accent-color:var(--accent); }
+  .btns { display:flex; gap:10px; } .btns button { flex:1; }
+  .ghost { background:transparent; color:var(--text); border:1px solid var(--line); }
+  #pad { width:100%; aspect-ratio:2/1; background:#000; border-radius:8px; touch-action:none; display:block; margin-top:12px; }
+  .tools { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; align-items:center; }
+  .sw { width:30px; height:30px; border-radius:50%; border:2px solid transparent; padding:0; margin:0; }
+  .sw.sel { border-color:#fff; }
+  .tool { width:auto; margin:0; padding:6px 10px; font-size:14px; font-weight:500; background:transparent; color:var(--text); border:1px solid var(--line); border-radius:8px; }
+  .tool.sel { border-color:var(--accent); color:var(--accent); }
+  #drawWrap { display:none; } #drawWrap.open { display:block; }
+  .mirror { position:sticky; top:0; z-index:5; margin:0 -16px 14px; padding:max(8px, env(safe-area-inset-top)) 16px 8px;
+            background:rgba(14,20,32,.94); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); border-bottom:1px solid var(--line); }
+  .mirror-head { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--dim); margin-bottom:6px; }
+  .mirror-head .live { width:7px; height:7px; border-radius:50%; background:#2ee65c; box-shadow:0 0 6px #2ee65c; }
+  .mirror-head button { width:auto; margin:0 0 0 auto; padding:3px 10px; font-size:12px; font-weight:500; background:transparent;
+            color:var(--dim); border:1px solid var(--line); border-radius:8px; }
+  #mirror { width:100%; aspect-ratio:2/1; display:block; border-radius:6px; background:#050505; }
+  .mirror.small #mirror { width:62%; margin:0 auto; }
+  .mirror.small #mirrorNote { text-align:center; }
+  #mirrorNote { font-size:12px; color:var(--accent); margin-top:6px; }
+  #mirrorNote:empty { display:none; }
+  .cats { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .cats .tool { padding:6px 9px; }
+  #catPreview { width:100%; aspect-ratio:2/1; display:none; border-radius:6px; background:#050505; margin-top:10px; }
+  .current { font-size:14px; color:var(--dim); margin-top:10px; }
+  .current b { color:var(--text); font-weight:600; }
+</style>
+</head>
+<body>
+  <div class="mirror" id="mirrorWrap" style="display:none">
+    <div class="mirror-head"><span class="live"></span><span id="mirrorLabel">The board</span><span>· live</span>
+      <button id="mirrorSize">smaller</button></div>
+    <canvas id="mirror"></canvas>
+    <div id="mirrorNote"></div>
+  </div>
+  <h1>✈︎ Flight <span>Log</span> <span id="who" style="color:var(--dim);font-size:15px;font-weight:400"></span></h1>
+
+  <div class="card" id="pinCard">
+    <label style="margin-top:0">Your PIN</label>
+    <input id="pin" type="password" inputmode="numeric" placeholder="••••">
+  </div>
+
+  <div class="card" id="fromCard" style="display:none">
+    <div class="meta" id="fromWho">From Kodi</div>
+    <div id="fromText" style="font-size:20px;font-weight:600;margin-top:6px"></div>
+    <div class="hint" id="fromWhen"></div>
+  </div>
+
+  <div class="card">
+    <div class="meta">Coming over?</div>
+    <div class="btns" style="margin-top:4px">
+      <button class="ghost" data-visit="soon">Heading over soon</button>
+      <button class="ghost" data-visit="here">I'm here! 🏠</button>
+    </div>
+    <div class="tools" style="margin-top:12px">
+      <span class="meta" style="margin-right:4px">On my way, there by</span>
+      <input id="etaTime" type="time" style="width:auto;flex:1;min-width:120px;padding:7px 10px;font-size:16px">
+      <button class="tool" id="etaGo">Go</button>
+    </div>
+    <div class="tools" style="margin-top:8px">
+      <span class="meta" style="margin-right:4px">or in</span>
+      <button class="tool" data-eta="10">10m</button><button class="tool" data-eta="20">20m</button>
+      <button class="tool" data-eta="30">30m</button><button class="tool" data-eta="45">45m</button><button class="tool" data-eta="60">1h</button>
+    </div>
+    <div class="current" id="visitNow"></div>
+  </div>
+
+  <div class="card">
+    <div class="meta">Message on the desk</div>
+    <input id="mtext" maxlength="80" placeholder="miss you! 💛" style="margin-top:8px">
+    <label style="margin-top:12px">🐈 Add the orange cat</label>
+    <div class="cats" id="catPicker"></div>
+    <canvas id="catPreview"></canvas>
+    <button class="tool" id="drawToggle" style="margin-top:12px">✏️ Draw something</button>
+    <div id="drawWrap">
+      <canvas id="pad"></canvas>
+      <div class="tools" id="swatches"></div>
+      <div class="tools">
+        <button class="tool sel" data-size="1">thin</button>
+        <button class="tool" data-size="2">medium</button>
+        <button class="tool" data-size="3">thick</button>
+        <button class="tool" id="eraser">eraser</button>
+        <button class="tool" id="clearPad" style="margin-left:auto">clear</button>
+      </div>
+      <div class="hint">This is the desk board, pixel for pixel.</div>
+    </div>
+    <div class="btns">
+      <button id="send">Send</button>
+      <button id="justCat" class="ghost">Just the cat 🐈</button>
+    </div>
+    <div class="current" id="current"></div>
+    <div class="msg" id="mmsg"></div>
+  </div>
+
+  <div class="card">
+    <div class="meta">Flying right now?</div>
+    <div class="hint" style="font-size:13px">For when the schedule link doesn't have it.</div>
+    <div class="row">
+      <div><label>From</label><input id="qFrom" class="upper" maxlength="3" placeholder="ATL" autocapitalize="characters"></div>
+      <div><label>To</label><input id="qTo" class="upper" maxlength="3" placeholder="LAX" autocapitalize="characters"></div>
+      <div><label>Flight</label><input id="qFlight" class="upper" placeholder="DL1234" autocapitalize="characters"></div>
+    </div>
+    <label>Landing in about</label>
+    <div class="tools" id="qDur">
+      <button class="tool" data-min="60">1h</button><button class="tool" data-min="90">1½h</button>
+      <button class="tool sel" data-min="120">2h</button><button class="tool" data-min="180">3h</button>
+      <button class="tool" data-min="240">4h</button><button class="tool" data-min="300">5h</button>
+      <button class="tool" data-min="420">7h</button><button class="tool" data-min="600">10h+</button>
+    </div>
+    <div class="btns">
+      <button id="qGo">✈︎ Taking off</button>
+      <button id="qLand" class="ghost">Just landed</button>
+    </div>
+    <div class="msg" id="qMsg"></div>
+  </div>
+
+  <div class="card">
+    <div class="meta" id="formTitle">Add a flight</div>
+    <div class="row">
+      <div><label>Flight</label><input id="flight" class="upper" placeholder="DL1234" autocapitalize="characters"></div>
+      <div style="flex:1.25"><label>Leaves on</label><input id="lkDate" type="date"></div>
+    </div>
+    <button id="lookup" class="ghost" style="margin-top:10px">🔎 Look it up</button>
+    <div class="tools" id="lkPick"></div>
+    <div class="msg" id="lkMsg"></div>
+    <div class="row">
+      <div><label>From</label><input id="from" class="upper" maxlength="3" placeholder="ATL" autocapitalize="characters"><div class="hint" id="fromTz"></div></div>
+      <div><label>To</label><input id="to" class="upper" maxlength="3" placeholder="LAX" autocapitalize="characters"><div class="hint" id="toTz"></div></div>
+    </div>
+    <label>Departs (local time at departure airport)</label>
+    <input id="dep" type="datetime-local">
+    <label>Arrives (local time at arrival airport)</label>
+    <input id="arr" type="datetime-local">
+    <div class="btns"><button id="add">Add flight</button><button id="cancelEdit" class="ghost" style="display:none">Cancel</button></div>
+    <div class="msg" id="msg"></div>
+  </div>
+
+  <div class="card" id="linkCard">
+    <div class="meta">Link my schedule</div>
+    <div class="hint" style="font-size:13px;margin-top:6px">Paste a calendar link (.ics or webcal://) that has your trips. Flights with an airport pair like "ATL-LAX" in the title get added by themselves every 30 minutes.</div>
+    <input id="icsUrl" placeholder="webcal://…" style="margin-top:10px" autocapitalize="off" autocorrect="off">
+    <div class="btns">
+      <button id="icsSave">Link</button>
+      <button id="icsSync" class="ghost">Sync now</button>
+    </div>
+    <div class="msg" id="icsMsg"></div>
+  </div>
+
+  <div class="card">
+    <div class="meta" style="margin-bottom:6px">Your flights</div>
+    <div id="list"><div class="meta">Loading…</div></div>
+  </div>
+
+<script>
+/*
+ * FlightBoard: draws the 128x64 LED board in a <canvas>, the same screens as the firmware
+ * (firmware/flight_wall/flight_wall.ino). Used for the live mirror on the phone page and the cat preview.
+ * If you change a screen layout in the firmware, change it here too.
+ */
+// CATS-BEGIN (generated by tools/cats.py)
+const CATS = {"sprites":{"walk0":[".O.............O.O..","O..............OOOO.","O..............OGOOP",".OOOOSOSOSOSOOOOOOO.","..OOOOOOOOOOOOOOOWW.","..OOOSOOSOOSOOOOOW..","..OOOOOOOOOOOOOOO...","...OOOOOOOOOOOOOO...","...SS..OO...SS..OO..","...SS..OO...SS..OO..","...SS..OO...SS..OO..","...SS..WW...SS..WW.."],"walk1":["O..............O.O..",".O.............OOOO.",".O.............OGOOP",".OOOOSOSOSOSOOOOOOO.","..OOOOOOOOOOOOOOOWW.","..OOOSOOSOOSOOOOOW..","..OOOOOOOOOOOOOOO...","...OOOOOOOOOOOOOO...",".....OO.......OO....",".....OO.......OO....",".....OO.......OO....",".....WW.......WW...."],"walk2":[".O.............O.O..","O..............OOOO.","O..............OGOOP",".OOOOSOSOSOSOOOOOOO.","..OOOOOOOOOOOOOOOWW.","..OOOSOOSOOSOOOOOW..","..OOOOOOOOOOOOOOO...","...OOOOOOOOOOOOOO...","...OO..SS...OO..SS..","...OO..SS...OO..SS..","...OO..SS...OO..SS..","...WW..SS...WW..SS.."],"walk3":["O..............O.O..",".O.............OOOO.",".O.............OGOOP",".OOOOSOSOSOSOOOOOOO.","..OOOOOOOOOOOOOOOWW.","..OOOSOOSOOSOOOOOW..","..OOOOOOOOOOOOOOO...","...OOOOOOOOOOOOOO...",".....OO.......OO....",".....OO.......OO....",".....OO.......OO....",".....WW.......WW...."],"sit0":["..........O.O...","..........OOOO..","..........OGOOP.","..........OOOO..",".........OOOWW..","........OOOOOW..",".......OSOSOOO..","......OOOOOOOO..","......OSOOSOOO..","O.....OOOOOOOO..",".O....OOOOOOOO..","..OOOOOOOOWOOW.."],"sit1":["..........O.O...","..........OOOO..","..........OGOOP.","..........OOOO..",".........OOOWW..","..O.....OOOOOW..",".O.....OSOSOOO..",".O....OOOOOOOO..",".O....OSOOSOOO..","..O...OOOOOOOO..","...O..OOOOOOOO..","....OOOOOOWOOW.."],"sit2":["..........O.O...","..........OOOO..","..........OGOOP.","...O......OOOO..","..O......OOOWW..","..O.....OOOOOW..","..O....OSOSOOO..","...O..OOOOOOOO..","...O..OSOOSOOO..","....O.OOOOOOOO..",".....OOOOOOOOO..","......OOOOWOOW.."],"sit3":["..........O.O...","..........OOOO..","..........OGOOP.","..........OOOO..",".........OOOWW..","..O.....OOOOOW..",".O.....OSOSOOO..",".O....OOOOOOOO..",".O....OSOOSOOO..","..O...OOOOOOOO..","...O..OOOOOOOO..","....OOOOOOWOOW.."],"sitBlink":["..........O.O...","..........OOOO..","..........OSOOP.","..........OOOO..",".........OOOWW..","........OOOOOW..",".......OSOSOOO..","......OOOOOOOO..","......OSOOSOOO..","O.....OOOOOOOO..",".O....OOOOOOOO..","..OOOOOOOOWOOW.."],"sleep0":["..................","......OOOOOO......","...OOOSOSOSOOO.O.O","..OOOOOOOOOOOOOOOO",".OOOOSOOSOOSOOSSOO",".OOOOOOOOOOOOOOOPO","OOOOOOOOOOOOOOOOO.","OWWOOOOOOOOOOOOO..",".OOOOOOOOOOOOOO..."],"sleep1":[".....OOOOOOOO.....","...OOOOSOSOSOOO.O.","..OOOOOOOOOOOOOOOO",".OOOOSOOSOOSOOSSOO",".OOOOOOOOOOOOOOOPO","OOOOOOOOOOOOOOOOO.","OOOOOOOOOOOOOOOOO.","OWWOOOOOOOOOOOOO..",".OOOOOOOOOOOOOO..."],"stand":["O..............O.O....",".O.............OOOO...",".O.............OGOOP..",".OOOOSOSOSOSOOOOOOO...","..OOOOOOOOOOOOOOOWW...","..OOOSOOSOOSOOOOOW....","..OOOOOOOOOOOOOOO.....","...OOOOOOOOOOOOOO.....",".....OO.......OO......",".....OO.......OO......",".....OO.......OO......",".....WW.......WW......"],"bow":["..O...................",".O....................",".OOOOOOO..............",".OSOSOSOOOO...........",".OOOOOOOOOOOOO........",".OO..OOOOOOOOOOO..O.O.",".OO.....OOOOOOOOOOOOO.",".OO.......OOOOOOOSOOP.",".OO.........OOOOOOOO..",".OO..........WWWWWWW..",".WW...................","......................"],"face":["..O.........O..","..OO.......OO..","..OOO.....OOO..","..OOOSOSOSOOO..",".OOOOOOOOOOOOO.",".OOGGOOOOOGGOO.",".OOGKOOOOOGKOO.",".OOOOOOPOOOOOO.","WOOOOOWWWOOOOOW",".OOOOOOOOOOOOO.","..OOOOOOOOOOO..","....OOOOOOO...."],"faceBlink":["..O.........O..","..OO.......OO..","..OOO.....OOO..","..OOOSOSOSOOO..",".OOOOOOOOOOOOO.",".OOOOOOOOOOOOO.",".OOSSOOOOOSSOO.",".OOOOOOPOOOOOO.","WOOOOOWWWOOOOOW",".OOOOOOOOOOOOO.","..OOOOOOOOOOO..","....OOOOOOO...."],"faceSmall":["O.....O","OO...OO","OSOSOSO","OGOOOGO","OOOPOOO",".OOOOO.","..OOO.."],"yarn":[".HHH.","HWHHH","HHWHH","HHHWH",".HHH."],"heart":[".HH.HH.","HHHHHHH","HHHHHHH",".HHHHH.","..HHH..","...H..."],"suitcase":["......NNNNNN......","......N....N......","BBBBBBBBBBBBBBBBBB","BYBBBBBBBBBBBBBBYB","BBBBBBBBBBBBBBBBBB","BBBBBBRRRRRBBBBBBB","BBBBBBBBBBBBBBBBBB","BYBBBBBBBBBBBBBBYB","BBBBBBBBBBBBBBBBBB",".NN............NN."],"planeBig":["..R.......................","..RR......................","..RRR.....................","..LLLLLLLLLLLLLLLLLLLLL...",".LLBLBLBLBLBLBLBLBLBLLBBL.","LLLLLLLLLLLLLLLLLLLLLLLLLL",".LLLLLLLLLLLLLLLLLLLLLLLL.","..........LLLLL...........","...........LLL............"]},"anims":[{"id":"walk","label":"Walk","frames":["walk0","walk1","walk2","walk3"],"ms":160,"move":"across","speed":22},{"id":"chase","label":"Chase yarn","frames":["walk0","walk1","walk2","walk3"],"ms":90,"move":"across","speed":40,"prop":"yarn"},{"id":"nap","label":"Nap","frames":["sleep0","sleep1"],"ms":900,"move":"center","fx":"zzz"},{"id":"stretch","label":"Stretch","frames":["stand","stand","bow","bow","bow","bow","stand"],"ms":450,"move":"center"},{"id":"swish","label":"Tail swish","frames":["sit0","sit1","sit2","sit1","sit0","sit0","sitBlink"],"ms":220,"move":"center"},{"id":"hearts","label":"Hearts","frames":["sit1","sit1","sit1","sitBlink"],"ms":400,"move":"center","fx":"hearts"},{"id":"suitcase","label":"Suitcase","frames":["sit0","sit1","sit2","sit1"],"ms":300,"move":"center","prop":"suitcase"},{"id":"plane","label":"Airplane","frames":["planeBig"],"ms":1000,"move":"across","speed":30,"prop":"plane"},{"id":"blink","label":"Blink","frames":["face","face","face","face","faceBlink"],"ms":350,"move":"center"}]};
+const FONT5x7 = {" ":[0,0,0,0,0,0,0],"!":[4,4,4,4,4,0,4],"\"":[10,10,0,0,0,0,0],"#":[10,31,10,10,31,10,0],"$":[4,15,20,14,5,30,4],"%":[25,26,2,4,8,11,19],"&":[12,18,20,8,21,18,13],"'":[4,4,0,0,0,0,0],"(":[2,4,8,8,8,4,2],")":[8,4,2,2,2,4,8],"*":[0,4,21,14,21,4,0],"+":[0,4,4,31,4,4,0],",":[0,0,0,0,6,4,8],"-":[0,0,0,31,0,0,0],".":[0,0,0,0,0,12,12],"/":[1,2,2,4,8,8,16],"0":[14,17,19,21,25,17,14],"1":[4,12,4,4,4,4,14],"2":[14,17,1,2,4,8,31],"3":[31,2,4,2,1,17,14],"4":[2,6,10,18,31,2,2],"5":[31,16,30,1,1,17,14],"6":[6,8,16,30,17,17,14],"7":[31,1,2,4,8,8,8],"8":[14,17,17,14,17,17,14],"9":[14,17,17,15,1,2,12],":":[0,12,12,0,12,12,0],";":[0,12,12,0,12,4,8],"<":[2,4,8,16,8,4,2],"=":[0,0,31,0,31,0,0],">":[8,4,2,1,2,4,8],"?":[14,17,1,2,4,0,4],"@":[14,17,1,13,21,21,14],"A":[14,17,17,31,17,17,17],"B":[30,17,17,30,17,17,30],"C":[14,17,16,16,16,17,14],"D":[28,18,17,17,17,18,28],"E":[31,16,16,30,16,16,31],"F":[31,16,16,30,16,16,16],"G":[14,17,16,23,17,17,15],"H":[17,17,17,31,17,17,17],"I":[14,4,4,4,4,4,14],"J":[7,2,2,2,2,18,12],"K":[17,18,20,24,20,18,17],"L":[16,16,16,16,16,16,31],"M":[17,27,21,21,17,17,17],"N":[17,17,25,21,19,17,17],"O":[14,17,17,17,17,17,14],"P":[30,17,17,30,16,16,16],"Q":[14,17,17,17,21,18,13],"R":[30,17,17,30,20,18,17],"S":[15,16,16,14,1,1,30],"T":[31,4,4,4,4,4,4],"U":[17,17,17,17,17,17,14],"V":[17,17,17,17,17,10,4],"W":[17,17,17,21,21,21,10],"X":[17,17,10,4,10,17,17],"Y":[17,17,17,10,4,4,4],"Z":[31,1,2,4,8,16,31],"[":[14,8,8,8,8,8,14],"\\":[16,8,8,4,2,2,1],"]":[14,2,2,2,2,2,14],"^":[4,10,17,0,0,0,0],"_":[0,0,0,0,0,0,31],"`":[8,4,0,0,0,0,0],"a":[0,0,14,1,15,17,15],"b":[16,16,22,25,17,17,30],"c":[0,0,14,16,16,17,14],"d":[1,1,13,19,17,17,15],"e":[0,0,14,17,31,16,14],"f":[6,9,8,28,8,8,8],"g":[0,15,17,17,15,1,14],"h":[16,16,22,25,17,17,17],"i":[4,0,12,4,4,4,14],"j":[2,0,6,2,2,18,12],"k":[16,16,18,20,24,20,18],"l":[12,4,4,4,4,4,14],"m":[0,0,26,21,21,17,17],"n":[0,0,22,25,17,17,17],"o":[0,0,14,17,17,17,14],"p":[0,0,30,17,30,16,16],"q":[0,0,13,19,15,1,1],"r":[0,0,22,25,16,16,16],"s":[0,0,14,16,14,1,30],"t":[8,8,28,8,8,9,6],"u":[0,0,17,17,17,19,13],"v":[0,0,17,17,17,10,4],"w":[0,0,17,17,21,21,10],"x":[0,0,17,10,4,10,17],"y":[0,0,17,17,15,1,14],"z":[0,0,31,2,4,8,31],"{":[2,4,4,8,4,4,2],"|":[4,4,4,4,4,4,4],"}":[8,4,4,2,4,4,8],"~":[0,0,8,21,2,0,0],"\u0003":[0,10,31,31,14,4,0],"\u00f8":[12,18,18,12,0,0,0]};
+// CATS-END
+// MAP-BEGIN (generated by tools/airports.py)
+const US_MAP = ["................................................................................................................................",".................................................................#..............................................................",".......##########################################################+###...........................................................",".....##++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++###........................................................",".....#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++###.....................................................",".....#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++###..................................................",".....#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++###...................................##..........","......#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++##.................................#+##........","......#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++###.............................#+++#........","......#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++##...........................#+++#........","......#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#..........................#+++++#.......","......#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#.........................#++++++#.......","......#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#...............#########+++++##........","......#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#..............#++++++++++++##..........","......#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#............##++++++++++++#............","......#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#..........##+++++++++++++#.............","......#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#.......##++++++++++++++#..............","......#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#.......#+++++++++++++++#..............","......#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#....####++++++++++++++++#..............","......#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++####+++++++++++++++++++++#.............","......#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++##..............",".....#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++###................",".....#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++##...................",".....#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#.....................","......#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#.....................",".......#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#.....................",".......#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#......................","........#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#.......................","........#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#.......................",".........#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#........................",".........#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#........................","..........#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#.........................","..........#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#.........................","..........#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#.........................","...........#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#.........................","...........#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#........................","............#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#........................","............#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++##.........................",".............###++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#...........................","................#++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#............................",".................#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++##.............................","..................#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#...............................","...................#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++#................................","....................#######++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++##.................................","...........................##+++++++++###+++++++++++++++++++++++++++++++++++++++++++++++++++#...................................",".............................###+++++#...#++++++++++++++++++++++++++++++++++++++++++++++++++#...................................","................................######....#+++++++++++++++++++++++++++++++++++++++++++++++++#...................................","...........................................#+++++++++++++++++++++++++++++++++++++++++++++++#....................................","............................................#+++++++++++++++++++++++++++++++#######++++++++#....................................","............................................#+++++##+++++++++++++++++++++++#.......#####+++#....................................",".............................................#+++#..#++++++++++++#######+++#............#+++#...................................","..............................................###...#+++++++++++#.......####............#+++#...................................",".....................................................#++++++++##.........................#++#...................................",".....................................................#+++++++#...........................#+++#..................................","......................................................#+++++#............................#+++#..................................","......................................................#+++++#............................#+++#..................................",".......................................................#+++#..............................#++#..................................",".......................................................#+++#..............................#+++#.................................","........................................................##+#...............................#++#.................................","..........................................................##...............................#++#.................................","............................................................................................##..................................","............................................................................................##..................................","................................................................................................................................","................................................................................................................................"];
+// MAP-END
+
+const FlightBoard = (() => {
+  const W = 128, H = 64;
+  const C = { AMBER:'#ff9600', WHITE:'#e6e6e6', DIM:'#5a5a78', TRACK:'#23233a', GREEN:'#28dc5a', BLUE:'#3c8cff',
+    PINK:'#ff5a96', RED:'#e21933', DARKRED:'#820a19', YELLOW:'#ffd200', GREY:'#9696a5', CYAN:'#28d2eb', OFF:null };
+  const SPRITE_COLORS = { O:'#ff8c00', S:'#aa4600', G:'#e8c08a', P:'#ff6ea0', W:'#ffffff', N:'#8b4a1c', B:'#2f6fe0',
+    Y:'#ffd200', R:'#e21933', L:'#d8d8e0', H:'#ff5a96', D:'#5a5a78' };
+  const PAL = ['#000000','#ffffff','#ff2a2a','#ff8c00','#ffd400','#2ee65c','#22d3ee','#3c7dff','#a855f7','#ff5aa0','#b45309','#7a7a8c'];
+  const PLANE = ["...X.....","...XX....","X..XXX...","XXXXXXXXX","X..XXX...","...XX....","...X....."];
+  const PLANE_MINI = ["..X..","..XX.","XXXXX","..XX.","..X.."];
+  const CAR = ["..XXXX...",".X..X.X..","XXXXXXXXX","XXXXXXXXX",".OO...OO.",".OO...OO."];
+  const HOUSE = ["...X...","..XXX..",".XXXXX.","XXXXXXX",".X...X.",".X.O.X.",".X.O.X.",".XXXXX."];
+  const SLOT_MS = 10000, ANNOUNCE_MS = 9000, TAKEOVER_MS = 10 * 60000, INTERLUDE_EVERY = 4 * 60000, INTERLUDE_MS = 8000;
+
+  // ---------- frame buffer ----------
+  const fb = new Array(W * H).fill(null);
+  const clear = () => fb.fill(null);
+  const px = (x, y, c) => { x |= 0; y |= 0; if (x >= 0 && y >= 0 && x < W && y < H && c) fb[y * W + x] = c; };
+  const rect = (x, y, w, h, c) => { for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) px(x + i, y + j, c); };
+  const blank = (x, y, w, h) => { for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const X = (x + i) | 0, Y = (y + j) | 0; if (X >= 0 && Y >= 0 && X < W && Y < H) fb[Y * W + X] = null; } };
+  const circle = (cx, cy, r, c) => { for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) if (x * x + y * y <= r * r + r) px(cx + x, cy + y, c); };
+
+  function sprite(rows, x, y, solid, s = 1) {
+    rows.forEach((r, ry) => { for (let cx = 0; cx < r.length; cx++) { const ch = r[cx]; if (ch === '.' || ch === 'K') continue;
+      const col = ch === 'X' ? (solid || C.WHITE) : (solid && ch !== 'O' && ch !== 'W' && false) ? solid : SPRITE_COLORS[ch];
+      rect(x + cx * s, y + ry * s, s, s, col); } });
+  }
+
+  // ---------- text (5x7 font in 6x8 cells, like the board) ----------
+  function glyph(ch, x, y, c, size) {
+    const g = FONT5x7[ch] || FONT5x7['?'];
+    for (let r = 0; r < 7; r++) for (let b = 0; b < 5; b++) if (g[r] & (16 >> b)) rect(x + b * size, y + r * size, size, size, c);
+  }
+  const text = (x, y, s, c, size = 1) => { [...String(s)].forEach((ch, i) => glyph(ch, x + i * 6 * size, y, c, size)); };
+  const textW = (s, size = 1) => String(s).length * 6 * size;
+  const textRight = (y, s, c, size = 1) => text(W - textW(s, size) + size, y, s, c, size);
+  const textCenter = (y, s, c, size = 1) => text(Math.floor((W - textW(s, size)) / 2 + size / 2), y, s, c, size);
+  const heart = (x, y, c, size = 1) => glyph('\u0003', x, y, c, size);
+
+  function wrap(s, cols, maxLines) {
+    const out = []; let line = '';
+    for (let word of String(s).split(' ')) {
+      while (word.length > cols) { if (line) { out.push(line); line = ''; } out.push(word.slice(0, cols)); word = word.slice(cols); }
+      if (line.length + (line ? 1 : 0) + word.length > cols) { out.push(line); line = word; } else line += (line ? ' ' : '') + word;
+    }
+    if (line) out.push(line);
+    return out.length <= maxLines ? out : null;
+  }
+  let scrollX = W;
+  function textBox(s, x, y, w, h, c) {
+    for (let size = 3; size >= 1; size--) {
+      const cols = Math.floor(w / (6 * size)), rows = Math.min(6, Math.floor((h + 2 * size) / (10 * size)));
+      if (rows < 1 || cols < 1) continue;
+      const lines = wrap(s, cols, rows); if (!lines) continue;
+      const lh = 10 * size, top = y + Math.floor((h - (lines.length * lh - 2 * size)) / 2);
+      lines.forEach((l, k) => text(x + Math.floor((w - textW(l, size)) / 2 + size / 2), top + k * lh, l, c, size));
+      return;
+    }
+    text(scrollX, y + Math.floor(h / 2) - 4, s, c); if (--scrollX < x - textW(s)) scrollX = x + w;
+  }
+  function bottomLine(s, c, y = 56) {
+    if (textW(s) <= W) { textCenter(y, s, c); return; }
+    text(scrollX, y, s, c); if (--scrollX < -textW(s)) scrollX = W;
+  }
+
+  // ---------- art ----------
+  // Two-tone red triangle mark + DELTA in block letters (a pixel-art nod, for a private wall).
+  function logo(x, y) {
+    for (let r = 0; r < 9; r++) { const hw = Math.floor((r * 5 + 4) / 8); for (let dx = -hw; dx <= hw; dx++) px(x + 5 + dx, y + r, dx < 0 ? C.DARKRED : C.RED); }
+    text(x + 13, y + 1, 'DELTA', C.WHITE);
+  }
+  function weatherIcon(k, x, y, s = 1) {
+    if (k === 'sun') { circle(x + 7 * s, y + 6 * s, 3 * s, C.YELLOW);
+      for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; rect(x + 7 * s + Math.round(Math.cos(a) * 6 * s), y + 6 * s + Math.round(Math.sin(a) * 6 * s), s, s, C.YELLOW); } return; }
+    if (k === 'fog') { for (let i = 0; i < 4; i++) rect(x + (i % 2) * 2 * s, y + (2 + i * 3) * s, 12 * s, s, C.GREY); return; }
+    circle(x + 5 * s, y + 5 * s, 3 * s, C.GREY); circle(x + 9 * s, y + 4 * s, 4 * s, C.GREY); rect(x + 2 * s, y + 5 * s, 12 * s, 3 * s, C.GREY);
+    for (let i = 0; i < 4; i++) { const p = x + (3 + i * 3) * s;
+      if (k === 'rain') { rect(p, y + 10 * s, s, s, C.BLUE); rect(p - s, y + 11 * s, s, s, C.BLUE); }
+      if (k === 'snow') rect(p, y + (10 + i % 2) * s, s, s, C.WHITE); }
+  }
+  function bar(x0, x1, y, p, done) { rect(x0, y, x1 - x0, 3, C.TRACK); const w = Math.floor((x1 - x0) * p); if (w > 0) rect(x0, y, w, 3, done); }
+
+  // ---------- orange cat animations ----------
+  const ANIM = Object.fromEntries(CATS.anims.map(a => [a.id, a]));
+  const SP = id => CATS.sprites[id];
+  function animHeight(a) {   // pixels at scale 1, including props
+    const h = Math.max(...a.frames.map(f => SP(f).length));
+    if (a.prop === 'suitcase') return h + SP('suitcase').length - 1;
+    if (a.prop === 'plane') return h + 4;
+    if (a.fx) return h + 4;
+    return h;
+  }
+  function pickScale(a, w, h, max = 3) { let s = max; while (s > 1 && (animHeight(a) * s > h || SP(a.frames[0])[0].length * s > w)) s--; return s; }
+
+  // draws animation `id` at time t (ms) inside the box x,y,w,h
+  function drawCat(id, t, x, y, w, h, s) {
+    const a = ANIM[id] || ANIM.walk; s = s || pickScale(a, w, h);
+    const fr = SP(a.frames[Math.floor(t / a.ms) % a.frames.length]);
+    const sw = fr[0].length * s, sh = fr.length * s;
+    let cx, cy = y + h - sh;
+    if (a.move === 'across') {
+      const span = w + sw + (a.prop === 'yarn' ? 12 * s : 0);
+      cx = x - sw + ((t / 1000) * a.speed * s) % span;
+      if (a.prop === 'plane') { cy = y + Math.floor((h - sh) / 2) + 2 * s + Math.round(Math.sin(t / 300)) * s;
+        sprite(SP('faceSmall'), cx + 15 * s, cy - 3 * s, null, s); }
+    } else cx = x + Math.floor((w - sw) / 2);
+    if (a.prop === 'suitcase') { const su = SP('suitcase'), ssw = su[0].length * s, ssh = su.length * s;
+      const sx = x + Math.floor((w - ssw) / 2); sprite(su, sx, y + h - ssh, null, s); cy = y + h - ssh - sh + s; cx = sx + Math.floor((ssw - sw) / 2); }
+    sprite(fr, cx, cy, null, s);
+    if (a.prop === 'yarn') { const bounce = Math.round(Math.abs(Math.sin(t / 140)) * 4 * s);
+      sprite(SP('yarn'), cx + sw + 3 * s, y + h - 5 * s - bounce, null, s); }
+    if (a.fx === 'zzz') for (let k = 0; k < 3; k++) { const ph = ((t / 1000) + k * 0.8) % 2.4;
+      const zx = cx + sw - 3 * s + Math.round(ph * 5 * s), zy = cy - 2 - Math.round(ph * 7 * s);
+      if (zy > y - 2) glyph(k === 2 ? 'Z' : 'z', zx, zy, ph < 1.8 ? '#a8c8ff' : '#4a5a80', 1); }
+    if (a.fx === 'hearts') for (let k = 0; k < 3; k++) { const ph = ((t / 1000) + k * 0.7) % 2.1;
+      const hx = cx + sw - 2 * s + Math.round(Math.sin(ph * 3 + k) * 3 * s) - k * 6, hy = cy - Math.round(ph * 8 * s);
+      if (hy > y - 4) sprite(SP('heart'), hx, hy, null, 1); }
+  }
+  const ANIM_IDS = CATS.anims.map(a => a.id);
+  const resolveCat = (id, seed) => (id === 'random' || !ANIM[id]) ? ANIM_IDS[Math.abs(hash(seed || 'x')) % ANIM_IDS.length] : id;
+  function hash(s) { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) | 0; return h; }
+
+  // ---------- time helpers (board's local time = viewer's phone time zone) ----------
+  const fmtTime = ms => { const d = new Date(ms); let h = d.getHours() % 12 || 12; return `${h}:${String(d.getMinutes()).padStart(2,'0')}${d.getHours() < 12 ? 'A' : 'P'}`; };
+  const DAYS = ['SUN','MON','TUE','WED','THU','FRI','SAT'], MONTHS = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+  const fmtDay = ms => DAYS[new Date(ms).getDay()];
+  const fmtDate = ms => { const d = new Date(ms); return `${DAYS[d.getDay()]} ${MONTHS[d.getMonth()]} ${d.getDate()}`; };
+  const fmtDur = secs => { secs = Math.max(0, secs); const h = Math.floor(secs / 3600), m = Math.floor(secs % 3600 / 60);
+    return h >= 48 ? `${Math.floor(h / 24)} DAYS` : h ? `${h}H ${m}M` : `${m}M`; };
+
+  // ---------- state ----------
+  const st = { state: 'boot', name: 'SHE', cur: null, last: null, msg: null, drawing: null, visit: null, board: null,
+    privateView: false, announceUntil: 0, announceKind: '', takeoverUntil: 0, nextInterlude: Date.now() + 60000,
+    interludeUntil: 0, interludeCat: 'walk', unseen: false, first: true, keys: {}, place: null, alarmTestUntil: 0 };
+  const ms = iso => iso ? Date.parse(iso) : 0;
+
+  function setFeed(d) {
+    if (!d || !d.state) return;
+    const prev = st.state, prevKeys = st.keys;
+    st.state = d.state; st.name = String(d.name || 'SHE').toUpperCase();
+    st.cur = d.flight ? { ...d.flight, dep: ms(d.flight.depUtc), arr: ms(d.flight.arrUtc) } : null;
+    st.last = d.last || null;
+    const m = d.message;
+    st.msg = m ? { id: m.id, text: m.led != null ? m.led : (m.text || ''), cat: m.cat === true ? 'random' : (m.cat || '') } : null;
+    st.drawing = m && m.drawing && m.drawing.length === W * H ? m.drawing : null;
+    st.visit = d.visit ? { kind: d.visit.kind, set: ms(d.visit.setUtc), eta: ms(d.visit.etaUtc) } : null;
+    st.board = d.board || null; st.privateView = !!d.privateView; st.place = d.place || null;
+    if (st.board && st.board.alarmTest && !st.alarmTestSeen) { st.alarmTestSeen = true; st.alarmTestUntil = Date.now() + 60000; }
+    if (st.board && !st.board.alarmTest) st.alarmTestSeen = false;
+    const keys = { msg: m ? m.id : '', visit: d.visit ? d.visit.kind + d.visit.setUtc : '', rev: d.flightsRev || '' };
+    if (!st.first) {
+      if (prev === 'next' && st.state === 'air') herUpdate('takeoff');
+      if (prev === 'air' && st.state !== 'air') herUpdate('landed');
+      if (keys.rev !== prevKeys.rev && keys.rev.length >= (prevKeys.rev || '').length) herUpdate('flight');
+      if (keys.msg && keys.msg !== prevKeys.msg) herUpdate('message');
+      if (keys.visit && keys.visit !== prevKeys.visit) herUpdate('visit');
+    }
+    st.keys = keys; st.first = false;
+  }
+  const ownerActive = () => !!(st.board && st.board.active && (st.board.screens || []).length);
+  const ownerLock = () => ownerActive() && !!st.board.lock;
+  function herUpdate(kind) {
+    if (ownerLock() && !st.privateView) { if (kind === 'message') st.unseen = true; return; }
+    st.announceKind = kind; st.announceUntil = Date.now() + ANNOUNCE_MS; st.takeoverUntil = Date.now() + TAKEOVER_MS;
+  }
+  const herUrgent = () => st.state === 'air' || (st.visit && (st.visit.kind === 'way' || st.visit.kind === 'here'));
+  function showOwnerNow(now) {
+    if (st.privateView || !ownerActive()) return false;      // her phone never shows Kodi's private screens
+    if (ownerLock()) return true;
+    if (now < st.takeoverUntil) return false;
+    if (herUrgent() && Math.floor(now / 1000) % 60 >= 45) return false;
+    return true;
+  }
+
+  // ---------- her screens ----------
+  function flightScreen(now) {
+    const f = st.cur;
+    if ((st.state === 'air' || st.state === 'next') && f) {
+      const inAir = st.state === 'air' && now < f.arr;
+      const p = f.arr > f.dep ? Math.min(1, Math.max(0, (now - f.dep) / (f.arr - f.dep))) : 0;
+      logo(0, 0);
+      text(50, 1, f.flight || '', C.AMBER);
+      textRight(1, inAir ? 'IN AIR' : 'NEXT', inAir ? C.GREEN : C.BLUE);
+      text(0, 13, f.from, C.WHITE, 3); textRight(13, f.to, C.WHITE, 3);
+      sprite(PLANE_MINI, 61, 22, inAir ? C.AMBER : C.DIM);
+      bar(1, W - 1, 42, inAir ? p : 0, C.AMBER);
+      const x = 1 + Math.floor((W - 2 - 9) * (inAir ? p : 0)); blank(x - 1, 39, 11, 9); sprite(PLANE, x, 40, inAir ? C.WHITE : C.DIM);
+      if (inAir) { text(0, 48, 'DEP ' + fmtTime(f.dep), C.DIM); textRight(48, 'LANDS ' + fmtTime(f.arr), C.GREEN);
+        bottomLine(fmtDur((f.arr - now) / 1000) + ' TO GO  ' + Math.floor(p * 100) + '%', C.DIM, 57); }
+      else { text(0, 48, fmtDay(f.dep) + ' ' + fmtTime(f.dep), C.BLUE); textRight(48, 'ARR ' + fmtTime(f.arr), C.DIM);
+        bottomLine('DEPARTS IN ' + fmtDur((f.dep - now) / 1000), C.DIM, 57); }
+      return;
+    }
+    logo(0, 0);
+    if (st.place && st.place.how === 'at') textRight(1, st.place.time.replace(/ ?([AP])M$/i, '$1').toUpperCase(), C.CYAN);   // her local time
+    else textRight(1, fmtTime(now), C.DIM);
+    text(0, 12, 'OFF DUTY', C.DIM);
+    drawCat('blink', now, 0, 22, 44, 34, 2);
+    if (st.last) { textRight(16, 'LAST IN', C.DIM); textRight(28, st.last.to, C.WHITE, 3); } else textRight(28, 'HOME', C.WHITE, 2);
+    if (st.msg && st.msg.text) bottomLine(st.msg.text, C.PINK);
+  }
+  function messageScreen(now) {
+    heart(0, 0, C.PINK); text(8, 0, 'FROM ' + st.name, C.PINK);
+    const cat = st.msg.cat ? resolveCat(st.msg.cat, st.msg.id) : '';
+    if (cat && st.msg.text) { textBox(st.msg.text, 0, 9, W, 21, C.WHITE); drawCat(cat, now, 0, 30, W, 34); }
+    else if (cat) drawCat(cat, now, 0, 10, W, 54);
+    else textBox(st.msg.text, 0, 12, W, 52, C.WHITE);
+  }
+  function visitScreen(now) {
+    const v = st.visit; heart(0, 0, C.PINK);
+    if (v.kind === 'here') { textCenter(2, st.name + ' IS', C.PINK); textCenter(13, 'HERE!', C.PINK, 3); drawCat('hearts', now, 0, 38, W, 26, 1); return; }
+    const way = v.kind === 'way';
+    text(9, 0, way ? 'ON HER WAY' : 'HEADING OVER SOON', C.PINK);
+    if (way) textRight(0, 'ETA ' + fmtTime(v.eta), C.GREEN);
+    const p = way && v.eta > v.set ? Math.min(1, Math.max(0, (now - v.set) / (v.eta - v.set))) : 0;
+    bar(1, W - 17, 38, p, C.PINK);
+    const cx = 1 + Math.floor((W - 18 - 18) * p); blank(cx - 1, 25, 20, 13);
+    sprite(CAR, cx, 26, way ? C.PINK : C.DIM, 2); sprite(HOUSE, W - 15, 24, C.AMBER, 2);
+    if (way) textCenter(46, v.eta > now ? fmtDur((v.eta - now) / 1000) + ' AWAY' : 'ALMOST THERE', C.WHITE, 2);
+    else textCenter(48, 'SEE YOU SOON', C.WHITE);
+  }
+  function drawingScreen() { for (let i = 0; i < W * H; i++) { const v = parseInt(st.drawing[i], 16); if (v) fb[i] = PAL[v] || null; } }
+  function announceScreen(now) {
+    const t = ANNOUNCE_MS - (st.announceUntil - now), k = st.announceKind, f = st.cur, v = st.visit;
+    let title = 'MESSAGE!';            // titles are at most 10 letters so they fit at size 2
+    if (k === 'takeoff') title = 'WHEELS UP!'; else if (k === 'landed') title = 'LANDED!'; else if (k === 'flight') title = 'NEW FLIGHT';
+    else if (k === 'visit') title = v && v.kind === 'here' ? "SHE'S HERE" : v && v.kind === 'way' ? 'ON HER WAY' : 'COMING!';
+    textCenter(2, title, C.AMBER, 2);
+    if (k === 'message') {
+      const cat = st.msg && st.msg.cat ? resolveCat(st.msg.cat, st.msg.id) : 'walk';
+      drawCat(cat, t, 0, 20, W, 44);
+    } else if (k === 'visit') {
+      const x = Math.min(-27 + Math.floor(t / 15), 50); sprite(CAR, x, 30 + (Math.floor(t / 200) % 2), C.PINK, 3);
+    } else {
+      const x = Math.min(-27 + Math.floor(t / 15), 50); sprite(PLANE, x, 26 + (Math.floor(t / 200) % 2), C.AMBER, 3);
+      const line = k === 'landed' ? (st.last ? 'IN ' + st.last.to : '') : f ? f.from + ' TO ' + f.to : '';
+      textCenter(52, line, C.PINK);
+    }
+  }
+
+  // ---------- owner screens (Kodi's phone only) ----------
+  function dayScreen(now) {
+    const d = new Date(now), h = d.getHours() % 12 || 12, hm = `${h}:${String(d.getMinutes()).padStart(2, '0')}`;
+    text(0, 2, hm, C.WHITE, 3); text(textW(hm, 3) + 2, 2, d.getHours() < 12 ? 'AM' : 'PM', C.DIM);
+    text(0, 28, fmtDate(now), C.AMBER);
+    const wx = st.board.weather;
+    if (wx) { weatherIcon(wx.icon, W - 30, 2, 2); textRight(32, `${wx.temp}ø ${wx.hi}/${wx.lo}`, C.WHITE); }
+    rect(0, 41, W, 1, C.TRACK);
+    let shown = 0;
+    for (const e of st.board.events || []) { if (shown >= 2) break; const s = ms(e.startUtc);
+      if (!e.allDay && s < now - 15 * 60000) continue;
+      const t = e.allDay ? 'TODAY' : fmtTime(s); text(0, 45 + shown * 10, t, C.CYAN);
+      text(textW(t) + 6, 45 + shown * 10, String(e.title).toUpperCase().slice(0, Math.floor((W - textW(t) - 6) / 6)), C.WHITE); shown++; }
+    if (!shown) text(0, 45, 'NOTHING ELSE TODAY', C.DIM);
+  }
+  function weatherScreen() {
+    const wx = st.board.weather; if (!wx) { textCenter(28, 'NO WEATHER YET', C.DIM); return; }
+    weatherIcon(wx.icon, 2, 6, 3); text(50, 4, String(wx.temp), C.WHITE, 3); text(50 + textW(String(wx.temp), 3), 4, 'ø', C.WHITE, 2);
+    text(50, 32, String(wx.desc).slice(0, 13), C.AMBER); text(50, 43, `H ${wx.hi}  L ${wx.lo}`, C.WHITE); text(50, 54, `RAIN ${wx.rain}%`, C.BLUE);
+  }
+  // TV-style ticker: the biggest mover up top, all symbols crawling along the bottom
+  function stocksScreen(now) {
+    const list = st.board.stocks || []; if (!list.length) { textCenter(28, 'NO PRICES YET', C.DIM); return; }
+    rect(0, 0, W, 9, '#102040'); text(1, 1, 'MARKETS', C.AMBER); textRight(1, fmtTime(now), C.WHITE);
+    const movers = list.slice().sort((a, b) => Math.abs(b.chg) - Math.abs(a.chg));
+    const m = movers[Math.floor(now / 5000) % Math.min(2, movers.length)], up = m.chg >= 0, col = up ? C.GREEN : C.RED;
+    text(0, 13, m.sym, C.WHITE, 2); textRight(17, 'TOP MOVER', C.DIM);
+    text(0, 32, m.price.toFixed(2), C.WHITE, 2);
+    const ch = (up ? '+' : '') + m.chg.toFixed(2) + '%';
+    textRight(36, ch, col); sprite(up ? ['..X..', '.XXX.', 'XXXXX'] : ['XXXXX', '.XXX.', '..X..'], W - textW(ch) - 7, 38, col);
+    // crawl band
+    rect(0, 50, W, 14, '#0a0a14'); rect(0, 50, W, 1, C.AMBER);
+    const segs = list.map(q => ({ t: `${q.sym} ${q.price.toFixed(2)} `, c: (q.chg >= 0 ? '+' : '') + q.chg.toFixed(1) + '%', up: q.chg >= 0 }));
+    const segW = q => textW(q.t) + textW(q.c) + 12, total = segs.reduce((a, q) => a + segW(q), 0);
+    let x = W - Math.floor(now / 30) % (total + W);
+    for (let rep = 0; rep < 2; rep++) segs.forEach(q => {
+      if (x < W && x + segW(q) > 0) { text(x, 54, q.t, C.WHITE); text(x + textW(q.t), 54, q.c, q.up ? C.GREEN : C.RED); px(x + segW(q) - 6, 57, C.AMBER); }
+      x += segW(q);
+    });
+  }
+  // US map: her flight as an arc, the plane at its real progress; on the ground, a heart where she is
+  function mapScreen(now) {
+    for (let y = 0; y < H; y++) { const r = US_MAP[y]; for (let x = 0; x < W; x++) { const ch = r[x]; if (ch === '+') fb[y * W + x] = '#0d1d36'; else if (ch === '#') fb[y * W + x] = '#2c5a9e'; } }
+    const f = st.cur, mp = f && f.map;
+    if (st.state === 'air' && mp && (mp.a || mp.b)) {
+      const A = mp.a || [mp.b[0] > 64 ? 127 : 0, mp.b[1]], B = mp.b || [mp.a[0] > 64 ? 0 : 127, 60];   // off-map end -> edge of the board
+      const lift = Math.min(18, Math.hypot(B[0] - A[0], B[1] - A[1]) / 3), cx = (A[0] + B[0]) / 2, cy = Math.min(A[1], B[1]) - lift;
+      const at = u => [(1 - u) * (1 - u) * A[0] + 2 * (1 - u) * u * cx + u * u * B[0], (1 - u) * (1 - u) * A[1] + 2 * (1 - u) * u * cy + u * u * B[1]];
+      const p = Math.min(1, Math.max(0, (now - f.dep) / (f.arr - f.dep)));
+      for (let i = 0; i <= 80; i++) { const u = i / 80, q = at(u); if (u <= p) px(q[0], q[1], C.AMBER); else if (i % 3 === 0) px(q[0], q[1], C.DIM); }
+      if (mp.a) rect(A[0] - 1, A[1] - 1, 3, 3, C.GREEN); if (mp.b) rect(B[0] - 1, B[1] - 1, 3, 3, C.PINK);
+      const q = at(p); if (Math.floor(now / 400) % 2) rect(q[0] - 1, q[1] - 1, 3, 3, C.WHITE); else px(q[0], q[1], C.WHITE);
+      text(0, 57, f.from + '>' + f.to, C.WHITE); textRight(57, Math.floor(p * 100) + '%', C.AMBER);
+      return;
+    }
+    const pl = st.place;
+    if (pl && pl.xy) { const [x, y] = pl.xy; heart(x - 2, y - 3, Math.floor(now / 600) % 2 ? C.PINK : '#ff9cc2'); }
+    text(0, 57, pl ? 'SHE IS IN ' + pl.code : 'HOME', C.PINK); if (pl) textRight(57, pl.time.replace(/ ?([AP])M$/i, '$1').toUpperCase(), C.CYAN);
+  }
+  // Her month in numbers
+  function statsScreen() {
+    const s = st.board.stats; if (!s) { textCenter(28, 'NO STATS YET', C.DIM); return; }
+    text(0, 1, st.name + "'S " + s.monthName, C.AMBER); textRight(1, s.year4, C.DIM);
+    const k = n => n >= 10000 ? (n / 1000).toFixed(0) + 'K' : n >= 1000 ? (n / 1000).toFixed(1) + 'K' : String(n);
+    [[k(s.month.flights), 'FLIGHTS', C.WHITE], [k(s.month.hours), 'HOURS UP', C.CYAN], [k(s.month.miles), 'MILES', C.GREEN]].forEach(([v, l, c], i) => {
+      const y = 11 + i * 15; text(0, y, v, c, 2); text(textW(v, 2) + 4, y + 7, l, C.DIM); });
+    bottomLine(`YEAR ${k(s.year.flights)} FLTS ${k(s.year.miles)} MI ${s.year.cities} CITIES` + (s.year.topRoute ? ' TOP ' + s.year.topRoute : ''), C.AMBER, 56);
+  }
+  // Morning alarm: warm sunrise glow, then the wake screen
+  const hm = t => { const [h, m] = String(t || '07:00').split(':').map(Number); return h * 60 + m; };
+  function alarmPhase(now) {
+    const b = st.board; if (!b || st.privateView) return '';
+    if (now < st.alarmTestUntil) return now < st.alarmTestUntil - 45000 ? 'sunrise' : 'wake';
+    const a = b.alarm; if (!a || !a.on) return '';
+    const d = new Date(now); if (!a.days.includes(d.getDay())) return '';
+    const mins = d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60, at = hm(a.time);
+    if (a.sunrise && mins >= at - 10 && mins < at) return 'sunrise';
+    if (mins >= at && mins < at + 2) return 'wake';     // the real board keeps going until snooze/off; the phone copy shows 2 min
+    return '';
+  }
+  function sunriseScreen(now, glow) {
+    const sky = ['#1a0610', '#3a0c14', '#6a1a10', '#a0380a', '#d86010', '#ff9020'];
+    for (let y = 0; y < H; y++) { const i = Math.min(sky.length - 1, Math.floor((y / H) * sky.length * glow)); rect(0, y, W, 1, sky[i]); }
+    circle(64, 64 - Math.floor(glow * 20), 12, '#ffc040');
+  }
+  function wakeScreen(now) {
+    sunriseScreen(now, 1);
+    const d = new Date(now), h = d.getHours() % 12 || 12, t = `${h}:${String(d.getMinutes()).padStart(2, '0')}`;
+    textCenter(3, 'GOOD MORNING', C.WHITE); textCenter(16, t, C.WHITE, 3);
+    const wx = st.board.weather; if (wx) textCenter(44, `${wx.temp}ø ${String(wx.desc).slice(0, 12)}`, C.WHITE);
+    if (st.place && st.place.how === 'at') textCenter(54, st.name + ' IN ' + st.place.code, C.PINK);
+  }
+  // Night mode
+  function inNight(now) {
+    const n = st.board && st.board.night; if (!n || !n.on || st.privateView) return false;
+    const d = new Date(now), m = d.getHours() * 60 + d.getMinutes(), a = hm(n.start), b = hm(n.end);
+    return a <= b ? m >= a && m < b : m >= a || m < b;
+  }
+  function nightScreen(now) {
+    if (st.board.night.mode === 'off') return;
+    const d = new Date(now), t = `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')}`;
+    textCenter(26, t, '#3a0a0a', 2);
+    if (st.state === 'air') sprite(PLANE_MINI, W - 6, 58, '#3a2400');
+  }
+  function cornerIcons() {
+    let x = W - 1;
+    if (st.state === 'air') { x -= 6; blank(x - 1, 57, 7, 7); sprite(PLANE_MINI, x, 58, C.AMBER); }
+    if (st.unseen) { x -= 7; blank(x - 1, 56, 7, 8); heart(x, 57, C.PINK); }
+    if (st.visit) { x -= 10; blank(x - 1, 57, 10, 7); sprite(CAR, x, 58, C.PINK); }
+  }
+
+  // ---------- what to show ----------
+  let lastKey = '', forced = null;
+  function frame(now) {
+    clear();
+    if (forced) { forced(now); return; }
+    if (st.state === 'boot') { logo(30, 22); textCenter(36, 'CONNECTING...', C.DIM); return; }
+    const ph = alarmPhase(now);
+    if (ph === 'sunrise') { const at = now < st.alarmTestUntil ? 1 - (st.alarmTestUntil - 45000 - now) / 15000 : 1 - (hm(st.board.alarm.time) - (new Date(now).getHours() * 60 + new Date(now).getMinutes() + new Date(now).getSeconds() / 60)) / 10;
+                            sunriseScreen(now, Math.max(.05, Math.min(1, at))); return; }
+    if (ph === 'wake') { wakeScreen(now); return; }
+    if (inNight(now) && !(st.board.night.wakeForHer && (now < st.announceUntil || now < st.takeoverUntil))) { nightScreen(now); return; }
+    const owner = showOwnerNow(now);
+    if (!owner && now > st.nextInterlude && now > st.announceUntil) {   // a cat strolls by now and then
+      st.interludeUntil = now + INTERLUDE_MS; st.nextInterlude = now + INTERLUDE_EVERY;
+      st.interludeCat = ANIM_IDS[Math.floor(Math.random() * ANIM_IDS.length)];
+    }
+    const key = [now < st.announceUntil, owner, now < st.interludeUntil, Math.floor(now / SLOT_MS)].join();
+    if (key !== lastKey) { scrollX = W; lastKey = key; }
+    if (now < st.announceUntil) { announceScreen(now); return; }
+    if (!owner && now < st.interludeUntil) { drawCat(st.interludeCat, INTERLUDE_MS - (st.interludeUntil - now), 0, 0, W, H); return; }
+    if (owner) {
+      const list = st.board.screens, s = list[Math.floor(now / SLOT_MS) % list.length];
+      if (s === 'day') dayScreen(now); else if (s === 'weather') weatherScreen(); else if (s === 'stocks') stocksScreen(now);
+      else if (s === 'map') mapScreen(now); else if (s === 'stats') statsScreen();
+      else textBox(st.board.text || 'HELLO', 0, 0, W, H, C.WHITE);
+      cornerIcons(); return;
+    }
+    const list = [];
+    if (st.visit) list.push('visit');
+    if (!st.visit || st.visit.kind !== 'here') list.push('flight');
+    if (st.msg && (st.msg.text || st.msg.cat)) list.push('message');
+    if (st.drawing) list.push('drawing');
+    const s = list[Math.floor(now / SLOT_MS) % list.length];
+    if (s === 'visit') visitScreen(now); else if (s === 'message') messageScreen(now); else if (s === 'drawing') drawingScreen(); else flightScreen(now);
+  }
+
+  // ---------- canvas output ----------
+  function paint(canvas) {
+    const g = canvas.getContext('2d'), cw = canvas.width, c = cw / W;
+    g.fillStyle = '#050505'; g.fillRect(0, 0, cw, canvas.height);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const v = fb[y * W + x]; g.fillStyle = v || '#161616';
+      g.beginPath(); g.arc(x * c + c / 2, y * c + c / 2, c * (v ? 0.46 : 0.3), 0, 7); g.fill();
+    }
+  }
+  function mount(canvas) {
+    let running = true;
+    const fit = () => { const w = canvas.clientWidth || 340; canvas.width = Math.round(w * (window.devicePixelRatio || 1)); canvas.height = canvas.width / 2; };
+    fit(); window.addEventListener('resize', fit);
+    const tick = () => { if (!running) return; frame(Date.now()); paint(canvas); setTimeout(() => requestAnimationFrame(tick), 40); };
+    tick();
+    return { stop() { running = false; } };
+  }
+  // Render one still frame of a specific screen (used for the cat picker preview and the README previews)
+  function renderStill(canvas, fn, t) { forced = fn; frame(t || Date.now()); forced = null; paint(canvas); }
+
+  return { W, H, mount, setFeed, paint, frame, renderStill, drawCat, clear, ANIM_IDS, anims: CATS.anims, state: st,
+    screens: { flightScreen, messageScreen, visitScreen, drawingScreen, announceScreen, dayScreen, weatherScreen, stocksScreen, mapScreen, statsScreen, wakeScreen, sunriseScreen, nightScreen } };
+})();
+</script>
+
+<!-- The overlay cat: the board's 8-bit orange cat, visiting her app when Kodi sends it.
+     PageCat.visit({act, note, from}) plays one visit; PageCat.queue([...]) plays several in a row. -->
+<style>
+  #pcStage { position:fixed; left:0; right:0; bottom:0; height:0; z-index:40; pointer-events:none; }
+  #pcCat { position:absolute; bottom:calc(env(safe-area-inset-bottom) + 4px); width:110px; height:60px;
+           pointer-events:auto; touch-action:manipulation; -webkit-tap-highlight-color:transparent; transition:opacity .4s; }
+  #pcCat canvas { width:100%; height:100%; display:block; image-rendering:pixelated; filter:drop-shadow(0 3px 0 rgba(0,0,0,.45)); }
+  #pcCat.gone { opacity:0; pointer-events:none; }
+  .pcFx { position:absolute; pointer-events:none; font:700 15px ui-monospace, Menlo, monospace; color:#ffd9a8;
+          animation:pcFloat 2.2s ease-out forwards; text-shadow:0 1px 3px rgba(0,0,0,.6); white-space:nowrap; }
+  @keyframes pcFloat { 0% { transform:translate(0,0) scale(.6); opacity:0 } 15% { opacity:1 } 100% { transform:translate(var(--dx,0px),-70px) scale(1.1); opacity:0 } }
+  .pcBubble { position:absolute; pointer-events:none; max-width:220px; padding:8px 12px; border-radius:14px; background:#fff7ec;
+              color:#3a2210; font:600 14px -apple-system, system-ui, sans-serif; box-shadow:0 4px 14px rgba(0,0,0,.35);
+              transform-origin:bottom center; animation:pcPop .35s cubic-bezier(.3,1.6,.6,1); }
+  .pcBubble:after { content:''; position:absolute; left:var(--tail,40px); bottom:-7px; border:8px solid transparent; border-bottom:0; border-top-color:#fff7ec; }
+  .pcBubble small { display:block; font-weight:500; font-size:11px; color:#a0683a; margin-bottom:2px; }
+  @keyframes pcPop { from { transform:scale(.3); opacity:0 } }
+  .pcCarry { position:absolute; pointer-events:none; padding:5px 12px; border-radius:9px; background:#ffb347; color:#1b1206;
+             font:700 13px -apple-system, system-ui, sans-serif; box-shadow:0 3px 8px rgba(0,0,0,.4); white-space:nowrap; }
+  .pcSlot { margin-top:18px; padding:13px; border:2px dashed #3a4558; border-radius:12px; text-align:center; color:#8b98ab;
+            font-size:15px; flex:1; animation:pcPop .3s; }
+  .pcBack { animation:pcPop .45s cubic-bezier(.3,1.6,.6,1); }
+  #pcYarn { position:absolute; width:25px; height:25px; image-rendering:pixelated; bottom:calc(env(safe-area-inset-bottom) + 6px); pointer-events:none; display:none; }
+  body.pcBump .card { animation:pcWobble .5s ease-in-out; }
+  @keyframes pcWobble { 0%,100% { transform:none } 25% { transform:rotate(-1.2deg) } 60% { transform:rotate(.9deg) } }
+</style>
+<div id="pcStage">
+  <img id="pcYarn" alt="">
+  <div id="pcCat" class="gone"></div>
+</div>
+<script>
+const PageCat = (() => {
+  // Same pixel cat as the board: sprites come from CATS in Board.html (generated by tools/cats.py).
+  const COL = { O:'#ff8c00', S:'#aa4600', G:'#e8c08a', P:'#ff6ea0', W:'#ffffff', K:'#1a1a1a', H:'#ff5a96', N:'#8b4a1c' };
+  const GROUND = 0, PX = 5, GW = 22, GH = 12;                    // canvas holds the widest sprite (22 x 12 board pixels)
+  const SPR = CATS.sprites;
+  const host = document.getElementById('pcCat'), yarnEl = document.getElementById('pcYarn');
+  host.innerHTML = `<canvas width="${GW * PX}" height="${GH * PX}"></canvas>`;
+  const cv = host.querySelector('canvas'), g = cv.getContext('2d');
+  function paintSprite(ctx, rows, ox, oy, px) {
+    rows.forEach((r, y) => { for (let x = 0; x < r.length; x++) { const c = COL[r[x]]; if (c) { ctx.fillStyle = c; ctx.fillRect(ox + x * px, oy + y * px, px, px); } } });
+  }
+  const spriteUrl = (name, px) => { const r = SPR[name], c = document.createElement('canvas'); c.width = r[0].length * px; c.height = r.length * px;
+                                    paintSprite(c.getContext('2d'), r, 0, 0, px); return c.toDataURL(); };
+  const HEART_URL = spriteUrl('heart', 3);
+  yarnEl.src = spriteUrl('yarn', 5);
+
+  // pose names drive which sprite shows; the numbers are kept for the step scripts
+  const STAND = { bx:0, by:0, br:0, paws:[[0,0],[0,0],[0,0],[0,0]] };
+  const P = {}; ['stand','sit','loaf','stretch','crouch','leap','run','groom','happy','swat','look'].forEach(n => P[n] = STAND);
+  const NUMS = ['bx','by','br'];
+  const clone = p => ({ ...p, paws: p.paws.map(q => q.slice()) });
+  let cur = clone(STAND);
+  const SWISH = ['sit0','sit1','sit2','sit1','sit0','sit0','sitBlink'];
+  function spriteFor() {
+    const pose = paused ? 'happy' : step ? step.pose : 'sit', t = now;
+    if (step && step.walkTo != null && !paused) return 'walk' + (Math.floor(gait * 4) % 4);
+    switch (pose) {
+      case 'loaf': return 'sleep' + (Math.floor(t / 900) % 2);
+      case 'stretch': case 'crouch': return 'bow';
+      case 'leap': return 'walk1';
+      case 'stand': case 'run': return 'stand';
+      case 'groom': return Math.floor(t / 260) % 2 ? 'sitBlink' : 'sit1';
+      case 'happy': return Math.floor(t / 600) % 3 === 2 ? 'sitBlink' : 'sit2';
+      case 'swat': return ['sit0','sit1','sit2','sit1'][Math.floor(t / 110) % 4];
+      default: return SWISH[Math.floor(t / 220) % SWISH.length];
+    }
+  }
+  function draw() {
+    const rows = SPR[spriteFor()];
+    g.clearRect(0, 0, cv.width, cv.height);
+    const ox = Math.floor((GW - rows[0].length) / 2) * PX, oy = (GH - rows.length) * PX;   // centered, feet on the ground
+    const wiggle = step && step.pose === 'crouch' && !paused ? Math.round(Math.sin(now / 45)) * 2 : 0;
+    paintSprite(g, rows, ox + wiggle, oy, PX);
+  }
+
+  // ---------- world state ----------
+  let now = 0, last = 0, x = -100, facing = 1, jumpY = 0, target = clone(STAND), smooth = 8;
+  let running = false, plan = [], step = null, stepT = 0, gait = 0, queue = [], onDone = null, paused = false;
+  const W = () => window.innerWidth, CW = GW * PX;
+  let place = function () {
+    host.style.left = (x - CW / 2) + 'px';
+    host.style.transform = `translateY(${-jumpY}px) scaleX(${facing})`;
+    if (fxBubble) positionBubble();
+  }
+  function walkPaws(base, stride, lift, speedHz, dt) {
+    gait += dt * speedHz;
+    const off = [0, .5, .5, 0];
+    return base.paws.map((q, i) => {
+      const th = 2 * Math.PI * (gait + off[i]);
+      return [q[0] - stride * Math.cos(th), GROUND - lift * Math.max(0, Math.sin(th))];
+    });
+  }
+
+  // ---------- effects ----------
+  function fx(text, dx) {
+    const e = document.createElement('div'); e.className = 'pcFx';
+    if (text === '\u2764') { const im = new Image(); im.src = HEART_URL; im.style.imageRendering = 'pixelated'; e.appendChild(im); } else e.textContent = text;
+    e.style.left = (x + (facing > 0 ? 25 : -45) + (dx || 0)) + 'px';
+    e.style.bottom = (52 + jumpY) + 'px'; e.style.setProperty('--dx', ((Math.random() - .5) * 40) + 'px');
+    document.getElementById('pcStage').appendChild(e); setTimeout(() => e.remove(), 2300);
+  }
+  let fxBubble = null;
+  function bubble(text, from, ms) {
+    if (fxBubble) fxBubble.remove();
+    const e = document.createElement('div'); e.className = 'pcBubble';
+    e.innerHTML = (from ? '<small></small>' : '') + '<span></span>';
+    if (from) e.querySelector('small').textContent = from;
+    e.querySelector('span').textContent = text;
+    document.getElementById('pcStage').appendChild(e); fxBubble = e; positionBubble();
+    setTimeout(() => { if (fxBubble === e) { e.remove(); fxBubble = null; } }, ms || 4000);
+  }
+  function positionBubble() {
+    const bw = fxBubble.offsetWidth || 160, head = x + facing * 35;
+    const left = Math.max(10, Math.min(W() - bw - 10, head - bw / 2));
+    fxBubble.style.left = left + 'px'; fxBubble.style.bottom = (74 + jumpY) + 'px';
+    fxBubble.style.setProperty('--tail', Math.max(14, Math.min(bw - 24, head - left - 8)) + 'px');
+  }
+  let yarn = null;
+  function placeYarn() { yarnEl.style.left = (yarn.x - 12) + 'px'; }
+
+  // ---------- antics ----------
+  // Each step: {pose, dur, walkTo, speed, enter(), tick(dt, k)} ; k = 0..1 progress
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const spot = () => rnd(CW * .7, W() - CW * .7);
+  const go = (to, speed) => ({ walkTo: to, speed: speed || 70 });
+  const ANTICS = {
+    sit: () => [{ pose:'sit', dur:3.2 }, { pose:'look', dur:1.4 }, { pose:'sit', dur:1.6 }],
+    groom: () => [{ pose:'sit', dur:1 }, { pose:'groom', dur:3.6, tick(dt, k, t) { target.paws[0][1] = 52 + Math.sin(t * 9) * 3; target.hr = 24 + Math.sin(t * 9) * 4; } }, { pose:'sit', dur:1 }],
+    nap: () => [{ pose:'sit', dur:1 }, { pose:'loaf', dur:9, tick(dt, k, t) { if (Math.floor(t / 1.6) !== Math.floor((t - dt) / 1.6)) fx('z', 10); } },
+                { pose:'stretch', dur:2.4 }, { pose:'sit', dur:.8 }],
+    hearts: () => [{ pose:'happy', dur:4, enter() { fx('❤'); fx('❤', 14); }, tick(dt, k, t) { if (Math.floor(t / .7) !== Math.floor((t - dt) / .7)) fx('❤', rnd(-10, 20)); } }],
+    zoomies: () => { const a = W() - CW * .6, b = CW * .6; return [{ pose:'crouch', dur:.9 }, { ...go(a, 330), pose:'run' }, { pose:'crouch', dur:.4 },
+                     { ...go(b, 340), pose:'run' }, { pose:'crouch', dur:.35 }, { ...go(spot(), 260), pose:'run' }, { pose:'sit', dur:1.5 }]; },
+    pounce: () => {
+      const from = facing > 0 ? W() + 20 : -20, stop = x + facing * 150;
+      const land = Math.max(40, Math.min(W() - 40, stop));
+      return [{ pose:'sit', dur:.6, enter() { yarn = { x: from, v: 0 }; yarnEl.style.display = 'block'; } },
+              { pose:'look', dur:1.6, tick(dt, k) { yarn.x = from + (land - from) * (1 - Math.pow(1 - k, 3)); placeYarn(); } },
+              { pose:'crouch', dur:1.6, tick(dt, k, t) { target.bx = Math.sin(t * 22) * 1.6; } },
+              { pose:'leap', dur:.55, leap:{ to: land - facing * 40, h: 55 } },
+              { pose:'happy', dur:1.6, enter() { fx('!'); }, tick(dt, k) { yarn.x += facing * dt * 160 * (1 - k); placeYarn(); } },
+              { pose:'sit', dur:.5, enter() { setTimeout(() => { yarnEl.style.display = 'none'; }, 600); } }];
+    },
+    swat: () => [{ pose:'sit', dur:.7 }, { pose:'crouch', dur:.8 },
+                 { pose:'leap', dur:.7, leap:{ to: x + facing * 30, h: 75 }, enter() { setTimeout(() => { document.body.classList.add('pcBump'); setTimeout(() => document.body.classList.remove('pcBump'), 550); }, 320); } },
+                 { pose:'swat', dur:1.8, tick(dt, k, t) { target.paws[0] = [112 + Math.sin(t * 14) * 6, 40 + Math.cos(t * 14) * 6]; } },
+                 { pose:'sit', dur:1.2, enter() { fx('oops'); } }],
+  };
+
+  function buildPlan(v) {
+    const pool = ['sit', 'groom', 'nap', 'zoomies', 'pounce', 'swat', 'hearts'];
+    const pick = () => pool[Math.floor(Math.random() * pool.length)];
+    let acts;
+    if (!v.act || v.act === 'surprise') { acts = []; while (acts.length < 3) { const a = pick(); if (!acts.includes(a)) acts.push(a); } }
+    else acts = ['sit', v.act, pick() === v.act ? 'hearts' : pick()];
+    const enterLeft = Math.random() < .5;
+    x = enterLeft ? -CW : W() + CW; facing = enterLeft ? 1 : -1;
+    const s = [{ ...go(spot()), pose:'stand' }];
+    if (v.note || v.from) s.push({ pose:'sit', dur: v.note ? 4.5 : 2.6, enter() { bubble(v.note || 'mrrp! \u{1F9E1}', v.from ? 'From ' + v.from : '', v.note ? 4800 : 2800); } });
+    acts.forEach((a, i) => { if (i) s.push({ ...go(spot()), pose:'stand' }); s.push(...ANTICS[a]()); });
+    s.push({ pose:'sit', dur:.6, enter() { fx('❤'); } });
+    s.push({ ...go(Math.random() < .5 ? -CW * 1.2 : W() + CW * 1.2), pose:'stand', exit:true });
+    return s;
+  }
+  // antics that need the cat's current position are built when they start, so expand lazily
+  function nextStep() {
+    step = plan.shift(); stepT = 0;
+    if (!step) { if (carry) { carry.remove(); carry = null; } return finish(); }
+    target = clone(P[step.pose] || STAND);
+    if (step.walkTo != null) facing = step.walkTo >= x ? 1 : -1;
+    if (step.leap) { step.leap.from = x; facing = step.leap.to >= x ? 1 : -1; }
+    if (step.enter) step.enter();
+  }
+  function frame(ts) {
+    if (!running) return;
+    const dt = Math.min(.05, (ts - (last || ts)) / 1000); last = ts; now = ts;
+    if (!paused) {
+      stepT += dt;
+      if (step.walkTo != null) {
+        const dist = step.walkTo - x, sp = step.speed, fast = sp > 200;
+        const mv = Math.sign(dist) * Math.min(Math.abs(dist), sp * dt); x += mv;
+        target.paws = walkPaws(P[step.pose] || STAND, fast ? 12 : 9, fast ? 9 : 6, sp / (fast ? 36 : 32), dt);
+        target.by = -Math.abs(Math.sin(gait * 2 * Math.PI)) * (fast ? 2.5 : 1.2);
+        target.br = fast ? Math.sin(gait * 2 * Math.PI) * 4 : 0;
+        smooth = 22;
+        if (Math.abs(step.walkTo - x) < .5) nextStep();
+      } else {
+        const k = Math.min(1, stepT / step.dur);
+        smooth = step.leap ? 14 : 7;
+        if (step.leap) { x = step.leap.from + (step.leap.to - step.leap.from) * k; jumpY = Math.sin(Math.PI * k) * step.leap.h;
+                         target.br = -14 + 28 * k; }
+        else jumpY = Math.max(0, jumpY - dt * 300);
+        if (step.tick) step.tick(dt, k, stepT);
+        if (stepT >= step.dur) { jumpY = 0; nextStep(); }
+      }
+    }
+    if (!running) return;
+    const a = 1 - Math.exp(-dt * smooth), a2 = 1 - Math.exp(-dt * 7);
+    NUMS.forEach(n => { const kk = (n === 'by' || n === 'br') ? a : a2; cur[n] += (target[n] - cur[n]) * kk; });
+    cur.paws.forEach((q, i) => { q[0] += (target.paws[i][0] - q[0]) * a; q[1] += (target.paws[i][1] - q[1]) * a; });
+    draw(); place();
+    requestAnimationFrame(frame);
+  }
+  // ---------- jobs: visits queue up; a steal or a give-back cuts in right away ----------
+  let job = null;
+  function runJob(j) {
+    job = j; plan = j.plan(); cur = clone(STAND); running = true; paused = false; last = 0; jumpY = 0;
+    host.style.transition = ''; host.classList.remove('gone'); nextStep();
+    requestAnimationFrame(frame);
+  }
+  function startNext() { if (!running && queue.length) runJob(queue.shift()); }
+  function finish() {
+    const j = job; running = false; job = null; host.classList.add('gone'); yarnEl.style.display = 'none';
+    if (fxBubble) { fxBubble.remove(); fxBubble = null; }
+    if (j && j.done) j.done();
+    if (queue.length) setTimeout(startNext, 1200);
+  }
+  function cutIn(j) {
+    if (running && job) {
+      if (job.kind === 'visit') queue.unshift(job);       // the interrupted visit plays again later
+      running = false; yarnEl.style.display = 'none';
+    }
+    queue.unshift(j); startNext();
+  }
+
+  // ---------- the button heist ----------
+  let carry = null;
+  const stageEl = document.getElementById('pcStage');
+  function carryPill(text) {
+    if (carry) carry.remove();
+    carry = document.createElement('div'); carry.className = 'pcCarry'; carry.textContent = text; stageEl.appendChild(carry);
+  }
+  const _place = place;
+  place = function () {
+    _place();
+    if (carry) { carry.style.left = (x + facing * 42 - carry.offsetWidth / 2) + 'px'; carry.style.bottom = (30 + jumpY) + 'px';
+                 carry.style.transform = `rotate(${facing * (8 + Math.sin(now / 90) * 4)}deg)`; }
+  };
+  const visible = el => el && el.offsetParent !== null;
+  function heightTo(el) {                          // how high the cat must jump to reach the button
+    const r = el.getBoundingClientRect();
+    return Math.max(30, Math.min(window.innerHeight - 160, window.innerHeight - r.top - 52));
+  }
+  function stealPlan(btns, label) {
+    const el = btns.find(visible) || btns[0];
+    const r = el.getBoundingClientRect(), bx = Math.max(CW / 2, Math.min(W() - CW / 2, r.left + r.width / 2));
+    const fromLeft = bx > W() / 2; x = fromLeft ? -CW : W() + CW; facing = fromLeft ? 1 : -1;
+    const exitX = fromLeft ? W() + CW * 1.3 : -CW * 1.3, h = heightTo(el);
+    let grabbed = false;
+    return [{ ...go(bx - facing * 40, 380), pose:'run' },
+            { pose:'crouch', dur:.55, tick(dt, k, t) { target.bx = Math.sin(t * 24) * 1.5; } },
+            { pose:'leap', dur:.9, leap:{ to: bx - facing * 40, h }, tick(dt, k) {
+                if (!grabbed && k > .45) { grabbed = true; btns.forEach((b, i) => stash(b, i)); carryPill(label); fx('!'); } } },
+            { pose:'happy', dur:.45 },
+            { ...go(exitX, 420), pose:'run', exit:true }];
+  }
+  function returnPlan(btns, label) {
+    const el = btns.find(b => b.__pcSlot && visible(b.__pcSlot)) ? btns.find(b => b.__pcSlot && visible(b.__pcSlot)).__pcSlot : null;
+    if (!el) { btns.forEach(unstash); return [{ pose:'sit', dur:.01 }]; }
+    const r = el.getBoundingClientRect(), bx = Math.max(CW / 2, Math.min(W() - CW / 2, r.left + r.width / 2));
+    const fromLeft = Math.random() < .5; x = fromLeft ? -CW : W() + CW; facing = fromLeft ? 1 : -1;
+    let dropped = false;
+    return [{ ...go(bx - facing * 40, 260), pose:'stand', enter() { carryPill(label); } },
+            { pose:'sit', dur:.5 },
+            { pose:'leap', dur:.9, leap:{ to: bx - facing * 40, h: heightTo(el) }, tick(dt, k) {
+                if (!dropped && k > .45) { dropped = true; if (carry) { carry.remove(); carry = null; } btns.forEach(unstash); } } },
+            { pose:'happy', dur:1.6, enter() { bubble('here you go \u{1F9E1}', '', 1800); } },
+            { ...go(Math.random() < .5 ? -CW * 1.2 : W() + CW * 1.2), pose:'stand', exit:true }];
+  }
+  function stash(b, i) {
+    if (b.__pcSlot) return;
+    const slot = document.createElement('div'); slot.className = 'pcSlot'; slot.textContent = '\u{1F43E} the cat ran off with this';
+    if (i) slot.style.display = 'none';                 // one note per row is enough
+    b.__pcDisplay = b.style.display; b.style.display = 'none'; b.parentNode.insertBefore(slot, b.nextSibling); b.__pcSlot = slot;
+  }
+  function unstash(b) {
+    if (!b.__pcSlot) return;
+    b.__pcSlot.remove(); b.__pcSlot = null; b.style.display = b.__pcDisplay || '';
+    b.classList.add('pcBack'); setTimeout(() => b.classList.remove('pcBack'), 600);
+  }
+
+  // a tap on the cat: purr and hearts, then carry on
+  host.addEventListener('click', () => {
+    if (!running || paused) return;
+    paused = true; const keep = target; target = clone(P.happy); jumpY = 0;
+    fx('prrr'); fx('❤', 12); setTimeout(() => fx('❤', -6), 350);
+    setTimeout(() => { target = keep; paused = false; }, 1800);
+  });
+  // step aside while she's typing so the cat never sits on the keyboard
+  document.addEventListener('focusin', e => { if (/INPUT|TEXTAREA/.test(e.target.tagName)) host.style.opacity = '.0'; });
+  document.addEventListener('focusout', () => { host.style.opacity = ''; });
+
+  return {
+    /** visits: [{act, note, from}] played one after another; done() fires when the last one leaves */
+    play(visits, done) {
+      (visits || []).forEach((v, i) => queue.push({ kind:'visit', plan: () => buildPlan(v), done: i === visits.length - 1 ? done : null }));
+      startNext();
+    },
+    /** run off with these buttons (Kodi's prank). label = what the cat carries, e.g. "Send" */
+    steal(btns, label, done) {
+      btns = btns.filter(Boolean); if (!btns.length || btns.some(b => b.__pcSlot)) return;
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      const el = btns.find(visible) || btns[0];
+      el.scrollIntoView({ block:'center', behavior:'smooth' });
+      setTimeout(() => cutIn({ kind:'steal', plan: () => stealPlan(btns, label), done }), 650);
+    },
+    giveBack(btns, label) {
+      btns = btns.filter(Boolean); if (!btns.some(b => b.__pcSlot)) return;
+      if (document.hidden) { btns.forEach(unstash); return; }
+      cutIn({ kind:'return', plan: () => returnPlan(btns, label) });
+    },
+    isStolen: b => !!(b && b.__pcSlot),
+    acts: ['surprise', 'zoomies', 'pounce', 'nap', 'groom', 'swat', 'hearts'],
+    // for previews/tests: draw one pose without the walk
+    pose(name, t) { now = t || 0; step = { pose: name }; host.classList.remove('gone'); host.style.transition = 'none'; x = W() / 2; facing = 1; jumpY = 0; draw(); place(); },
+    get running() { return running; },
+  };
+})();
+</script>
+
+<script>
+const APP_URL = '', VIEW = new URLSearchParams(location.search).get('view') || '';
+function savePin() { if (VIEW !== 'her') localStorage.setItem('fw_pin', $('pin').value); }
+function renderFrom(m) {
+  if (!m || !(m.text || '').trim()) { $('fromCard').style.display = 'none'; return; }
+  $('fromCard').style.display = ''; $('fromWho').textContent = 'From ' + (m.from || 'Kodi') + ' 💌';
+  $('fromText').textContent = m.text;
+  $('fromWhen').textContent = m.sentUtc ? new Date(m.sentUtc).toLocaleString([], { weekday:'short', hour:'numeric', minute:'2-digit' }) : '';
+}
+// IANA time zones for airports. Unknown airports fall back to this phone's time zone.
+const TZ = {
+  ATL:'America/New_York', JFK:'America/New_York', LGA:'America/New_York', EWR:'America/New_York', BOS:'America/New_York',
+  DCA:'America/New_York', IAD:'America/New_York', BWI:'America/New_York', PHL:'America/New_York', PIT:'America/New_York',
+  CLT:'America/New_York', RDU:'America/New_York', BNA:'America/Chicago', MCO:'America/New_York', TPA:'America/New_York',
+  FLL:'America/New_York', MIA:'America/New_York', PBI:'America/New_York', RSW:'America/New_York', JAX:'America/New_York',
+  SAV:'America/New_York', CHS:'America/New_York', DTW:'America/Detroit', CLE:'America/New_York', CMH:'America/New_York',
+  CVG:'America/New_York', IND:'America/Indiana/Indianapolis', BDL:'America/New_York', RIC:'America/New_York', ORF:'America/New_York',
+  MSP:'America/Chicago', ORD:'America/Chicago', MDW:'America/Chicago', STL:'America/Chicago', MCI:'America/Chicago',
+  MSY:'America/Chicago', IAH:'America/Chicago', HOU:'America/Chicago', DFW:'America/Chicago', DAL:'America/Chicago',
+  AUS:'America/Chicago', SAT:'America/Chicago', MEM:'America/Chicago', MKE:'America/Chicago', OMA:'America/Chicago',
+  SLC:'America/Denver', DEN:'America/Denver', ABQ:'America/Denver', BOI:'America/Boise', PHX:'America/Phoenix',
+  LAX:'America/Los_Angeles', SFO:'America/Los_Angeles', SJC:'America/Los_Angeles', OAK:'America/Los_Angeles', SAN:'America/Los_Angeles',
+  SNA:'America/Los_Angeles', BUR:'America/Los_Angeles', ONT:'America/Los_Angeles', SMF:'America/Los_Angeles', LAS:'America/Los_Angeles',
+  SEA:'America/Los_Angeles', PDX:'America/Los_Angeles', ANC:'America/Anchorage', HNL:'Pacific/Honolulu', OGG:'Pacific/Honolulu',
+  KOA:'Pacific/Honolulu', LIH:'Pacific/Honolulu', SJU:'America/Puerto_Rico', CUN:'America/Cancun', MEX:'America/Mexico_City',
+  PVR:'America/Mexico_City', SJD:'America/Mazatlan', YYZ:'America/Toronto', YUL:'America/Toronto', YVR:'America/Vancouver',
+  LHR:'Europe/London', CDG:'Europe/Paris', AMS:'Europe/Amsterdam', FCO:'Europe/Rome', MAD:'Europe/Madrid', BCN:'Europe/Madrid',
+  FRA:'Europe/Berlin', MUC:'Europe/Berlin', ZRH:'Europe/Zurich', DUB:'Europe/Dublin', EDI:'Europe/London', LIS:'Europe/Lisbon',
+  ATH:'Europe/Athens', IST:'Europe/Istanbul', TLV:'Asia/Jerusalem', ICN:'Asia/Seoul', HND:'Asia/Tokyo', NRT:'Asia/Tokyo',
+  PVG:'Asia/Shanghai', TPE:'Asia/Taipei', SYD:'Australia/Sydney', AKL:'Pacific/Auckland', GRU:'America/Sao_Paulo',
+  EZE:'America/Argentina/Buenos_Aires', SCL:'America/Santiago', BOG:'America/Bogota', LIM:'America/Lima', JNB:'Africa/Johannesburg',
+  LOS:'Africa/Lagos', ACC:'Africa/Accra', DSS:'Africa/Dakar', NAS:'America/Nassau', MBJ:'America/Jamaica', PUJ:'America/Santo_Domingo',
+  AUA:'America/Aruba', SXM:'America/Lower_Princes', STT:'America/St_Thomas'
+};
+const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const $ = id => document.getElementById(id);
+const tzFor = code => TZ[(code || '').toUpperCase()] || HERE;
+
+// Convert a "YYYY-MM-DDTHH:MM" wall-clock time in an IANA zone to a UTC ISO string.
+function localToUtc(local, tz) {
+  const [d, t] = local.split('T'); const [y, mo, da] = d.split('-').map(Number); const [h, mi] = t.split(':').map(Number);
+  let guess = Date.UTC(y, mo - 1, da, h, mi);
+  for (let i = 0; i < 2; i++) {               // two passes handles DST edges
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23',
+      year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' })
+      .formatToParts(new Date(guess)).map(x => [x.type, x.value]));
+    const shown = Date.UTC(+p.year, p.month - 1, +p.day, +p.hour, +p.minute);
+    guess += Date.UTC(y, mo - 1, da, h, mi) - shown;
+  }
+  return new Date(guess).toISOString();
+}
+function fmt(iso, tz) {
+  return new Date(iso).toLocaleString('en-US', { timeZone: tz, weekday:'short', month:'short', day:'numeric', hour:'numeric', minute:'2-digit' });
+}
+function showTz(inp, hint) {
+  const c = inp.value.toUpperCase();
+  hint.textContent = c.length === 3 ? (TZ[c] ? TZ[c].split('/').pop().replace(/_/g, ' ') + ' time' : 'using your phone\'s time zone') : '';
+}
+
+try { $('pin').value = localStorage.getItem('fw_pin') || ''; } catch (e) {}
+// "view as her" (from Kodi's console): same app, acting as her, with Kodi's PIN
+if (VIEW === 'her' && $('pin').value) {
+  $('pin').value += '@her';
+  const b = document.createElement('div');
+  b.style.cssText = 'margin:0 -16px 12px;padding:8px 16px;background:#3a1d00;color:#ffb347;font-size:13px';
+  b.innerHTML = 'Viewing as her. Anything you do here is real. <a href="' + 'console.html" style="color:#fff">Back to console</a>';
+  document.body.insertBefore(b, document.body.firstChild.nextSibling);
+}
+$('from').oninput = () => showTz($('from'), $('fromTz'));
+$('to').oninput = () => showTz($('to'), $('toTz'));
+$('dep').onchange = () => { if (!$('arr').value) $('arr').value = $('dep').value; };
+
+// ---- drawing pad: 128x64, one palette index per pixel (same palette as the firmware) ----
+const PAL = ['#000000','#ffffff','#ff2a2a','#ff8c00','#ffd400','#2ee65c','#22d3ee','#3c7dff','#a855f7','#ff5aa0','#b45309','#7a7a8c'];
+const DW = 128, DH = 64, grid = new Uint8Array(DW * DH);
+let color = 3, size = 1, erasing = false, drawn = false, last = null;
+const pad = $('pad'), pctx = pad.getContext('2d');
+function sizePad() { const w = pad.clientWidth || 340; pad.width = w * 2; pad.height = pad.width * DH / DW; paint(); }
+function paint() {
+  const c = pad.width / DW; pctx.fillStyle = '#000'; pctx.fillRect(0, 0, pad.width, pad.height);
+  for (let y = 0; y < DH; y++) for (let x = 0; x < DW; x++) {
+    const v = grid[y * DW + x]; pctx.fillStyle = v ? PAL[v] : '#151515';
+    pctx.beginPath(); pctx.arc(x * c + c / 2, y * c + c / 2, c * (v ? 0.48 : 0.3), 0, 7); pctx.fill();
+  }
+}
+function dot(x, y) {
+  const r = size - 1;
+  for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+    const px = x + dx, py = y + dy;
+    if (px >= 0 && py >= 0 && px < DW && py < DH && dx * dx + dy * dy <= r * r + r) grid[py * DW + px] = erasing ? 0 : color;
+  }
+}
+function cell(ev) { const b = pad.getBoundingClientRect(); return [Math.floor((ev.clientX - b.left) / b.width * DW), Math.floor((ev.clientY - b.top) / b.height * DH)]; }
+function stroke(ev) {
+  const [x, y] = cell(ev);
+  if (last) { const n = Math.max(Math.abs(x - last[0]), Math.abs(y - last[1]), 1);
+    for (let i = 0; i <= n; i++) dot(Math.round(last[0] + (x - last[0]) * i / n), Math.round(last[1] + (y - last[1]) * i / n)); }
+  else dot(x, y);
+  last = [x, y]; drawn = true; paint();
+}
+pad.addEventListener('pointerdown', e => { pad.setPointerCapture(e.pointerId); last = null; stroke(e); });
+pad.addEventListener('pointermove', e => { if (e.buttons || e.pointerType === 'touch') { if (last) stroke(e); } });
+pad.addEventListener('pointerup', () => last = null);
+PAL.slice(1).forEach((hex, i) => {
+  const b = document.createElement('button'); b.className = 'sw' + (i + 1 === color ? ' sel' : ''); b.style.background = hex;
+  b.onclick = () => { color = i + 1; erasing = false; $('eraser').classList.remove('sel');
+    document.querySelectorAll('.sw').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); };
+  $('swatches').appendChild(b);
+});
+document.querySelectorAll('[data-size]').forEach(b => b.onclick = () => {
+  size = +b.dataset.size; document.querySelectorAll('[data-size]').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); });
+$('eraser').onclick = () => { erasing = !erasing; $('eraser').classList.toggle('sel', erasing); };
+$('clearPad').onclick = () => { grid.fill(0); drawn = false; paint(); };
+$('drawToggle').onclick = () => { $('drawWrap').classList.toggle('open'); sizePad(); };
+window.addEventListener('resize', sizePad);
+const drawingHex = () => drawn && grid.some(v => v) ? Array.from(grid, v => v.toString(16)).join('') : '';
+
+function renderMsg(m) {
+  if (!m) { $('current').textContent = 'Nothing showing right now.'; return; }
+  $('current').innerHTML = 'Showing now: <b>' + (m.cat ? (CAT_EMOJI[m.cat] || '🐈') + ' ' : '') + (m.drawing ? '✏️ ' : '') + (m.text || '').replace(/</g,'&lt;') + '</b>' +
+    ' <a href="#" id="clear" style="color:var(--red);margin-left:6px">clear</a>';
+  $('clear').onclick = ev => { ev.preventDefault(); send('', false); };
+}
+function send(text, cat, drawing) {
+  $('mmsg').className = 'msg'; $('mmsg').textContent = '';
+  google.script.run
+    .withSuccessHandler(r => { render(r); $('mmsg').textContent = (text || cat || drawing) ? 'Sent ✓' : 'Cleared'; })
+    .withFailureHandler(err => { $('mmsg').className = 'msg err'; $('mmsg').textContent = err.message; })
+    .sendMessage($('pin').value, text, cat, drawing || '');
+}
+// ---- cat picker with a live preview (same art and code as the board) ----
+const CAT_EMOJI = { walk:'🚶', chase:'🧶', nap:'💤', stretch:'🙆', swish:'〰️', hearts:'💕', suitcase:'🧳', plane:'✈️', blink:'😺' };
+let catChoice = '', catTimer = null;
+function pickCat(id) {
+  catChoice = id;
+  document.querySelectorAll('#catPicker .tool').forEach(b => b.classList.toggle('sel', b.dataset.cat === id));
+  clearInterval(catTimer); $('catPreview').style.display = id ? 'block' : 'none';
+  if (!id) return;
+  const c = $('catPreview'); c.width = (c.clientWidth || 340) * 2; c.height = c.width / 2;
+  const t0 = Date.now();
+  let shown = id === 'random' ? FlightBoard.ANIM_IDS[0] : id, k = 0;
+  catTimer = setInterval(() => {
+    const t = Date.now() - t0;
+    if (id === 'random') shown = FlightBoard.ANIM_IDS[Math.floor(t / 2500) % FlightBoard.ANIM_IDS.length];
+    FlightBoard.renderStill(c, () => FlightBoard.drawCat(shown, t, 0, 0, 128, 64), Date.now());
+  }, 50);
+}
+[['', 'No cat'], ...FlightBoard.anims.map(a => [a.id, (CAT_EMOJI[a.id] || '') + ' ' + a.label]), ['random', '🎲 Surprise me']].forEach(([id, label]) => {
+  const b = document.createElement('button'); b.className = 'tool' + (id === '' ? ' sel' : ''); b.dataset.cat = id; b.textContent = label;
+  b.onclick = () => pickCat(id); $('catPicker').appendChild(b);
+});
+
+$('send').onclick = () => {
+  const t = $('mtext').value.trim(), c = catChoice, d = drawingHex();
+  if (!t && !c && !d) return;
+  send(t, c, d); $('mtext').value = ''; pickCat('');
+  grid.fill(0); drawn = false; paint(); $('drawWrap').classList.remove('open');
+};
+$('justCat').onclick = () => { send('', catChoice || 'random'); pickCat(''); };
+
+// ---- quick "flying now" ----
+let qMin = 120;
+document.querySelectorAll('[data-min]').forEach(b => b.onclick = () => {
+  qMin = +b.dataset.min; document.querySelectorAll('[data-min]').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); });
+function quick(fn, ...args) {
+  $('qMsg').className = 'msg'; $('qMsg').textContent = 'Sending…';
+  google.script.run.withSuccessHandler(r => { render(r); $('qMsg').textContent = fn === 'landedNow' ? 'Welcome back ✓' : 'Have a good flight ✓'; })
+    .withFailureHandler(err => { $('qMsg').className = 'msg err'; $('qMsg').textContent = err.message; })[fn]($('pin').value, ...args);
+}
+$('qGo').onclick = () => quick('flyingNow', { from: $('qFrom').value, to: $('qTo').value, flight: $('qFlight').value }, qMin);
+$('qLand').onclick = () => quick('landedNow');
+
+// ---- coming over ----
+// typed ETA: "HH:MM" today, or tomorrow if that time already passed
+$('etaGo').onclick = () => {
+  const v = $('etaTime').value; if (!v) { $('visitNow').innerHTML = '<span class="err">Pick the time you\'ll get there</span>'; return; }
+  const [h, m] = v.split(':').map(Number), d = new Date(); d.setHours(h, m, 0, 0);
+  if (d.getTime() < Date.now() - 5 * 60e3) d.setDate(d.getDate() + 1);
+  visitCall('way', 0, d.toISOString());
+};
+function visitCall(kind, eta, etaIso) {
+  $('visitNow').textContent = 'Sending…';
+  google.script.run.withSuccessHandler(render)
+    .withFailureHandler(err => { $('visitNow').innerHTML = '<span class="err">' + err.message + '</span>'; })
+    .setVisit($('pin').value, kind, eta || 0, etaIso || '');
+}
+document.querySelectorAll('[data-visit]').forEach(b => b.onclick = () => visitCall(b.dataset.visit));
+document.querySelectorAll('[data-eta]').forEach(b => b.onclick = () => visitCall('way', +b.dataset.eta));
+function renderVisit(v) {
+  if (!v) { $('visitNow').textContent = ''; return; }
+  const words = { soon: 'Heading over soon', way: 'On my way, there ~' + new Date(v.etaUtc).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), here: "I'm here!" };
+  $('visitNow').innerHTML = 'Showing now: <b>' + words[v.kind] + '</b> <a href="#" id="visitClear" style="color:var(--red);margin-left:6px">clear</a>';
+  $('visitClear').onclick = ev => { ev.preventDefault(); visitCall(''); };
+}
+
+// ---- schedule link ----
+function icsCall(fn, ...args) {
+  $('icsMsg').className = 'msg'; $('icsMsg').textContent = 'Syncing…';
+  google.script.run.withSuccessHandler(r => { render(r); $('icsMsg').textContent = r.synced != null ? `Synced ✓ ${r.synced} new flight${r.synced === 1 ? '' : 's'}` : 'Saved ✓'; })
+    .withFailureHandler(err => { $('icsMsg').className = 'msg err'; $('icsMsg').textContent = err.message; })[fn]($('pin').value, ...args);
+}
+$('icsSave').onclick = () => icsCall('saveScheduleLink', $('icsUrl').value);
+$('icsSync').onclick = () => icsCall('syncNow');
+
+function render(res) {
+  const flights = res.flights;
+  if (mirrorStarted) setTimeout(refreshMirror, 300);
+  renderMsg(res.message);
+  if (res.board && VIEW !== 'app') { window.top.location.href = 'console.html'; return; }   // Kodi's PIN -> the console
+  renderFrom(res.fromOwner);
+  renderVisit(res.visit);
+  renderCat(res);
+  $('icsUrl').placeholder = res.scheduleLink ? 'Linked ✓ (paste a new link to change)' : 'webcal://…';
+  $('who').textContent = res.name ? '· ' + res.name : '';
+  const now = Date.now();
+  if (!flights.length) { $('list').innerHTML = '<div class="meta">No flights yet.</div>'; return; }
+  // newest-relevant first: upcoming/in-air on top, then past
+  const live = flights.filter(f => Date.parse(f.arrUtc) > now), past = flights.filter(f => Date.parse(f.arrUtc) <= now).reverse();
+  $('list').innerHTML = '';
+  [...live, ...past.slice(0, 10)].forEach(f => {
+    const el = document.createElement('div');
+    const inAir = Date.parse(f.depUtc) <= now && now < Date.parse(f.arrUtc);
+    el.className = 'flight' + (Date.parse(f.arrUtc) <= now ? ' past' : '');
+    el.innerHTML = `<div><div class="route">${f.from} → ${f.to} ${inAir ? '<span class="now">IN THE AIR</span>' : ''}</div>
+      <div class="meta">${f.flight || ''} · ${fmt(f.depUtc, tzFor(f.from))}${f.imported ? ' · from schedule' : ''}${f.live && f.status ? ' · ' + f.status : ''}
+        ${f.track ? `<a href="${f.track}" target="_blank" rel="noopener" style="color:var(--accent);margin-left:4px">Track ↗</a>` : ''}</div>
+</div>`;
+    const e = document.createElement('button'); e.className = 'del'; e.style.color = 'var(--text)'; e.textContent = 'Edit';
+    e.onclick = () => startEdit(f);
+    const b = document.createElement('button'); b.className = 'del'; b.style.marginLeft = '6px'; b.textContent = 'Delete';
+    b.onclick = () => { if (confirm(`Delete ${f.from} → ${f.to}?`)) call('deleteFlight', $('pin').value, f.id); };
+    el.appendChild(e); el.appendChild(b); $('list').appendChild(el);
+  });
+}
+
+function call(fn, ...args) {
+  $('add').disabled = true; $('msg').textContent = ''; $('msg').className = 'msg';
+  google.script.run
+    .withSuccessHandler(fl => { $('add').disabled = false; render(fl); $('msg').textContent = 'Saved ✓'; })
+    .withFailureHandler(err => { $('add').disabled = false; $('msg').className = 'msg err'; $('msg').textContent = err.message; })
+    [fn](...args);
+}
+
+// UTC ISO -> "YYYY-MM-DDTHH:MM" wall clock in a zone (for the edit form)
+function utcToLocalInput(iso, tz) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year:'numeric', month:'2-digit',
+    day:'2-digit', hour:'2-digit', minute:'2-digit' }).formatToParts(new Date(iso)).map(x => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+let editingId = null;
+function startEdit(f) {
+  editingId = f.id;
+  $('flight').value = f.flight || ''; $('from').value = f.from; $('to').value = f.to;
+  $('dep').value = utcToLocalInput(f.depUtc, tzFor(f.from)); $('arr').value = utcToLocalInput(f.arrUtc, tzFor(f.to));
+  showTz($('from'), $('fromTz')); showTz($('to'), $('toTz'));
+  $('formTitle').textContent = `Edit ${f.from} → ${f.to}`; $('add').textContent = 'Save changes'; $('cancelEdit').style.display = '';
+  $('formTitle').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function endEdit() {
+  editingId = null; $('formTitle').textContent = 'Add a flight'; $('add').textContent = 'Add flight'; $('cancelEdit').style.display = 'none';
+  ['flight','from','to','dep','arr'].forEach(id => $(id).value = '');
+  $('fromTz').textContent = $('toTz').textContent = '';
+}
+$('cancelEdit').onclick = endEdit;
+// ---- look up by flight number: fills in the route and times ----
+$('lkDate').value = new Date(Date.now() - new Date().getTimezoneOffset() * 60e3).toISOString().slice(0, 10);
+function fillLeg(l) {
+  $('flight').value = l.flight; $('from').value = l.from; $('to').value = l.to;
+  $('dep').value = utcToLocalInput(l.depUtc, tzFor(l.from)); $('arr').value = utcToLocalInput(l.arrUtc, tzFor(l.to));
+  showTz($('from'), $('fromTz')); showTz($('to'), $('toTz'));
+  const t = (iso, c) => new Date(iso).toLocaleTimeString('en-US', { timeZone: tzFor(c), hour:'numeric', minute:'2-digit' });
+  $('lkMsg').className = 'msg'; $('lkMsg').textContent = `Found ${l.from} → ${l.to}, ${t(l.depUtc, l.from)} to ${t(l.arrUtc, l.to)}${l.status ? ' · ' + l.status : ''}. Tap ${$('add').textContent}.`;
+}
+$('lookup').onclick = () => {
+  $('lkPick').innerHTML = ''; $('lkMsg').className = 'msg'; $('lkMsg').textContent = 'Looking…'; $('lookup').disabled = true;
+  google.script.run.withSuccessHandler(legs => {
+    $('lookup').disabled = false;
+    if (!legs.length) { $('lkMsg').textContent = 'No flight by that number that day. Check the date, or type it in below.'; return; }
+    if (legs.length === 1) return fillLeg(legs[0]);
+    $('lkMsg').textContent = 'That number flies more than one leg. Which one?';
+    legs.forEach(l => { const b = document.createElement('button'); b.className = 'tool'; b.textContent = l.from + ' → ' + l.to;
+      b.onclick = () => { $('lkPick').innerHTML = ''; fillLeg(l); }; $('lkPick').appendChild(b); });
+  }).withFailureHandler(e => { $('lookup').disabled = false; $('lkMsg').className = 'msg err'; $('lkMsg').textContent = e.message; })
+    .lookupFlight($('pin').value, $('flight').value, $('lkDate').value);
+};
+$('add').onclick = () => {
+  const from = $('from').value.toUpperCase(), to = $('to').value.toUpperCase();
+  if (!$('dep').value || !$('arr').value) { $('msg').className = 'msg err'; $('msg').textContent = 'Add departure and arrival times'; return; }
+  try { savePin(); } catch (e) {}
+  const f = { flight: $('flight').value, from, to,
+    depUtc: localToUtc($('dep').value, tzFor(from)), arrUtc: localToUtc($('arr').value, tzFor(to)) };
+  if (editingId) call('updateFlight', $('pin').value, editingId, f); else call('addFlight', $('pin').value, f);
+  endEdit();
+};
+
+// ---- live board mirror ----
+let mirrorStarted = false, mirrorPoll = null;
+function refreshMirror() {
+  if (!$('pin').value) return;
+  google.script.run.withSuccessHandler(d => {
+    FlightBoard.setFeed(d);
+    $('mirrorLabel').textContent = d.boardLabel || 'The board';
+    $('mirrorNote').textContent = d.ownerNote || '';
+    $('mirrorWrap').style.display = '';
+    if (!mirrorStarted) { mirrorStarted = true; FlightBoard.mount($('mirror')); }
+  }).getMirror($('pin').value);
+}
+// compact by default so it doesn't eat the screen; "bigger" is remembered on this phone
+$('mirrorWrap').classList.add('small');
+try { if (localStorage.getItem('fw_mirror_small') === '0') $('mirrorWrap').classList.remove('small'); } catch (e) {}
+$('mirrorSize').textContent = $('mirrorWrap').classList.contains('small') ? 'bigger' : 'smaller';
+$('mirrorSize').onclick = () => {
+  const small = $('mirrorWrap').classList.toggle('small');
+  $('mirrorSize').textContent = small ? 'bigger' : 'smaller';
+  try { localStorage.setItem('fw_mirror_small', small ? '1' : '0'); } catch (e) {}
+  window.dispatchEvent(new Event('resize'));
+};
+
+
+// ---- the overlay cat (Kodi sends it from the console) ----
+const ago = iso => { const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
+const playedVisits = new Set();
+function renderCat(res) {
+  // her side: cats waiting to play, and the button heist
+  const fresh = (res.catVisits || []).filter(v => !playedVisits.has(v.id));
+  if (fresh.length) {
+    fresh.forEach(v => playedVisits.add(v.id));
+    PageCat.play(fresh, () => google.script.run.catSeen($('pin').value, fresh.map(v => v.id)));
+  }
+  applySteal(res.steal);
+}
+const stolenBtns = w => w === 'send' ? [$('send'), $('justCat')] : w === 'draw' ? [$('drawToggle')] : [$('send'), $('justCat'), $('drawToggle')];
+let stealNow = null;
+function applySteal(st) {
+  const was = stealNow; stealNow = st ? st.which : null;
+  if (was === stealNow) return;
+  if (was) PageCat.giveBack(stolenBtns(was), was === 'draw' ? '✏️ Draw' : 'Send');
+  if (stealNow) {
+    if (stealNow !== 'send') $('drawWrap').classList.remove('open');
+    PageCat.steal(stolenBtns(stealNow), stealNow === 'draw' ? '✏️ Draw' : 'Send');
+    // the cat brings it back by itself when the time runs out, even if Kodi forgets
+    const left = Date.parse(st.untilUtc) - Date.now();
+    clearTimeout(applySteal.t); applySteal.t = setTimeout(() => applySteal(null), Math.max(1000, left + 500));
+  }
+}
+// quick check every 6 s while the app is open, so the cat can cut in live
+setInterval(() => {
+  if (document.hidden || !$('pin').value) return;
+  google.script.run.withSuccessHandler(p => {
+    applySteal(p.steal);
+    if (p.visits && !PageCat.running) load();
+  }).pollCat($('pin').value);
+}, 6000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && $('pin').value) load(); });
+
+function load() {
+  if (!$('pin').value) { $('list').innerHTML = '<div class="meta">Enter your PIN to see your flights.</div>'; return; }
+  google.script.run.withSuccessHandler(r => { try { savePin(); } catch (e) {} render(r);
+      refreshMirror(); clearInterval(mirrorPoll); mirrorPoll = setInterval(refreshMirror, 30000); })
+    .withFailureHandler(err => { $('list').innerHTML = '<div class="meta err">' + err.message + '</div>'; }).getFlights($('pin').value);
+}
+$('pin').onchange = load;
+load();
+</script>
+</body>
+</html>
