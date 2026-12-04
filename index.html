@@ -240,7 +240,7 @@ const FlightBoard = (() => {
   const PLANE_MINI = ["..X..","..XX.","XXXXX","..XX.","..X.."];
   const CAR = ["..XXXX...",".X..X.X..","XXXXXXXXX","XXXXXXXXX",".OO...OO.",".OO...OO."];
   const HOUSE = ["...X...","..XXX..",".XXXXX.","XXXXXXX",".X...X.",".X.O.X.",".X.O.X.",".XXXXX."];
-  const SLOT_MS = 10000, ANNOUNCE_MS = 9000, TAKEOVER_MS = 10 * 60000, INTERLUDE_EVERY = 4 * 60000, INTERLUDE_MS = 8000;
+  const SLOT_MS = 10000, ANNOUNCE_MS = 9000, TAKEOVER_MS = 10 * 60000, INTERLUDE_EVERY = 4 * 60000, INTERLUDE_MS = 8000, HACK_MS = 9000;
 
   // ---------- frame buffer ----------
   const fb = new Array(W * H).fill(null);
@@ -347,6 +347,79 @@ const FlightBoard = (() => {
       if (hy > y - 4) sprite(SP('heart'), hx, hy, null, 1); }
   }
   const ANIM_IDS = CATS.anims.map(a => a.id);
+  // ---------- a cat that is really there ----------
+  // Every cat the board plays walks on from the left, does its thing once, and walks off the right, so it never
+  // pops in or out, and its yarn or suitcase arrive and leave with it. Personality is body language only:
+  // it slows down to look, perks its ears, blinks slowly at you, flicks its tail, and trots off a bit pleased with itself.
+  // firmware/flight_wall/flight_wall.ino has the same plan (showPlan / catShow) for the real board.
+  const plans = new Map();
+  function showPlan(id, w, s) {
+    const key = id + w + 'x' + s; if (plans.has(key)) return plans.get(key);
+    const P = [], v = 22 * s, trot = 34 * s, mid = w / 2, off = 10 * s, caseH = 10 * s;
+    const walk = (x0, x1, speed, fms, more) => P.push(Object.assign({ ms: Math.abs(x1 - x0) / speed * 1000, x0, x1, frames: ['walk0', 'walk1', 'walk2', 'walk3'], fms }, more));
+    const pose = (frames, fms, reps, more) => P.push(Object.assign({ ms: frames.length * fms * (reps || 1), frames, fms }, more));
+    const at = x => P.forEach(g => { if (g.x0 == null) g.x0 = g.x1 = x; });       // poses stay where the cat stopped
+    const skip = (k) => (k > .55 && k < .62 ? s : 0);                             // a little skip in its step
+    if (id === 'plane') {                                                         // flies across once
+      walk(-16 * s, w + 16 * s, 30 * s, 1000, { frames: ['planeBig'], plane: true });
+    } else if (id === 'chase') {                                                  // yarn rolls in, pounce, chase it off
+      const ball = (k, t) => Math.round(Math.abs(Math.sin(t / 140)) * 3 * s);
+      walk(-off - 20 * s, mid - 8 * s, 40 * s, 90, { yarn: (cx, k, t) => [cx + 14 * s, ball(k, t)] });
+      const y0 = mid + 6 * s, y1 = mid + 22 * s;
+      pose(['bow'], 100, 6, { x0: mid - 8 * s, x1: mid - 8 * s, wiggle: true, yarn: () => [y0, 0] });   // crouch, butt wiggle
+      P.push({ ms: 320, x0: mid - 8 * s, x1: mid + 4 * s, frames: ['stand'], fms: 320, lift: k => Math.round(Math.sin(Math.PI * k) * 5 * s),
+               yarn: (cx, k) => [k < .7 ? y0 : y0 + (y1 - y0) * (k - .7) / .3, k < .7 ? 0 : Math.round(Math.sin(Math.PI * (k - .7) / .3) * 4 * s)] });
+      pose(['sit1', 'sit2', 'sit1'], 260, 1, { x0: mid + 4 * s, x1: mid + 4 * s, yarn: () => [y1, 0] });   // proud of itself
+      pose(['stand'], 250, 1, { x0: mid + 4 * s, x1: mid + 4 * s, yarn: () => [y1, 0] });
+      walk(mid + 4 * s, w + off + 30 * s, 40 * s, 90, { yarn: (cx, k, t) => [Math.max(y1, cx + 16 * s), ball(k, t)] });
+    } else if (id === 'suitcase') {                                               // pushes its suitcase on, sits on it, pushes it off
+      const cl = mid - 9 * s, behind = cl - 10 * s, on = mid;
+      walk(-off - 18 * s, behind, v, 160, { box: cx => cx + 10 * s, lift: skip });
+      pose(['stand'], 350, 1, { x0: behind, x1: behind, box: () => cl });
+      P.push({ ms: 380, x0: behind, x1: on, frames: ['stand'], fms: 380, box: () => cl, lift: k => Math.round(k * (caseH - s) + Math.sin(Math.PI * k) * 3 * s) });
+      pose(['sit0', 'sit1', 'sit2', 'sit1'], 300, 2, { x0: on, x1: on, box: () => cl, lift: () => caseH - s });
+      pose(['sitBlink', 'sit0'], 350, 1, { x0: on, x1: on, box: () => cl, lift: () => caseH - s });
+      P.push({ ms: 380, x0: on, x1: behind, frames: ['stand'], fms: 380, box: () => cl, lift: k => Math.round((1 - k) * (caseH - s) + Math.sin(Math.PI * k) * 3 * s) });
+      walk(behind, w + off + 18 * s, trot, 110, { box: cx => cx + 10 * s });
+    } else {
+      walk(-off, w * .42, v, 160, { lift: skip });
+      walk(w * .42, mid, v * .5, 240);                                            // slows down, curious
+      pose(['stand'], 450); pose(['sit0'], 250);                                  // ears up, looks around, sits
+      if (id === 'nap') { pose(['sleep0', 'sleep1'], 900, 2, { fx: 'zzz' }); pose(['sit0'], 300); pose(['bow'], 550); }
+      else if (id === 'stretch') pose(['stand', 'bow', 'bow', 'bow', 'stand'], 450);
+      else if (id === 'swish') pose(['sit0', 'sit1', 'sit2', 'sit1', 'sit0', 'sit0', 'sitBlink'], 220, 2);
+      else if (id === 'hearts') pose(['sit1', 'sit1', 'sit1', 'sitBlink'], 400, 2, { fx: 'hearts' });
+      else if (id === 'blink') pose(['sit0', 'sitBlink', 'sit0', 'sit0', 'sitBlink', 'sit0'], 350);   // slow blinks at you
+      else pose(['sit0', 'sit1', 'sit2', 'sit1'], 220);                           // walk: a quick tail flick
+      pose(['sitBlink'], 300); pose(['sit2'], 250); pose(['stand'], 200);         // smug look, tail flick, up
+      at(mid);
+      walk(mid, w + off, trot, 110);
+    }
+    at(0); plans.set(key, P); return P;
+  }
+  const showMs = (id, w, s) => showPlan(id, w, s).reduce((a, g) => a + g.ms, 0);
+  function catShow(id, t, x, y, w, h, s) {        // false once the cat has left
+    if (!ANIM[id]) id = 'walk';
+    let g = null;
+    for (const p of showPlan(id, w, s)) { if (t < p.ms) { g = p; break; } t -= p.ms; }
+    if (!g) return false;
+    const k = g.ms ? t / g.ms : 0, cx = g.x0 + (g.x1 - g.x0) * k, ground = y + h;
+    if (g.box) sprite(SP('suitcase'), x + Math.round(g.box(cx)), ground - SP('suitcase').length * s, null, s);
+    if (g.yarn) { const [yx, yl] = g.yarn(cx, k, t); sprite(SP('yarn'), x + Math.round(yx), ground - 5 * s - yl, null, s); }
+    const fr = SP(g.frames[Math.floor(t / g.fms) % g.frames.length]), sw = fr[0].length * s, sh = fr.length * s;
+    const lift = g.lift ? g.lift(k, t) : 0, wig = g.wiggle && Math.floor(t / 100) % 2 ? s : 0;
+    let cy = ground - sh - lift, left = x + Math.round(cx - sw / 2) + wig;
+    if (g.plane) { cy = y + Math.floor((h - sh) / 2) + 2 * s + Math.round(Math.sin(t / 300)) * s; sprite(SP('faceSmall'), left + 15 * s, cy - 3 * s, null, s); }
+    sprite(fr, left, cy, null, s);
+    if (g.fx === 'zzz') for (let j = 0; j < 3; j++) { const ph = ((t / 1000) + j * 0.8) % 2.4;
+      const zx = left + sw - 3 * s + Math.round(ph * 5 * s), zy = cy - 2 - Math.round(ph * 7 * s);
+      if (zy > y - 2) glyph(j === 2 ? 'Z' : 'z', zx, zy, ph < 1.8 ? '#a8c8ff' : '#4a5a80', 1); }
+    if (g.fx === 'hearts') for (let j = 0; j < 3; j++) { const ph = ((t / 1000) + j * 0.7) % 2.1;
+      const hx = left + sw - 2 * s + Math.round(Math.sin(ph * 3 + j) * 3 * s) - j * 6, hy = cy - Math.round(ph * 8 * s);
+      if (hy > y - 4) sprite(SP('heart'), hx, hy, null, 1); }
+    return true;
+  }
+
   const resolveCat = (id, seed) => (id === 'random' || !ANIM[id]) ? ANIM_IDS[Math.abs(hash(seed || 'x')) % ANIM_IDS.length] : id;
   function hash(s) { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) | 0; return h; }
 
@@ -361,7 +434,7 @@ const FlightBoard = (() => {
   // ---------- state ----------
   const st = { state: 'boot', name: 'SHE', cur: null, last: null, msg: null, drawing: null, visit: null, board: null,
     privateView: false, announceUntil: 0, announceKind: '', takeoverUntil: 0, nextInterlude: Date.now() + 60000,
-    interludeUntil: 0, interludeCat: 'walk', unseen: false, first: true, keys: {}, place: null, alarmTestUntil: 0 };
+    interludeUntil: 0, interludeCat: 'walk', hackUntil: 0, hackStart: 0, hackCat: '', unseen: false, first: true, keys: {}, place: null, alarmTestUntil: 0 };
   const ms = iso => iso ? Date.parse(iso) : 0;
 
   function setFeed(d) {
@@ -382,16 +455,42 @@ const FlightBoard = (() => {
       if (prev === 'next' && st.state === 'air') herUpdate('takeoff');
       if (prev === 'air' && st.state !== 'air') herUpdate('landed');
       if (keys.rev !== prevKeys.rev && keys.rev.length >= (prevKeys.rev || '').length) herUpdate('flight');
-      if (keys.msg && keys.msg !== prevKeys.msg) herUpdate('message');
+      if (keys.msg && keys.msg !== prevKeys.msg) {
+        if (st.msg && st.msg.cat && !st.msg.text && !st.drawing) catHack(resolveCat(st.msg.cat, st.msg.id));
+        else herUpdate('message');
+      }
       if (keys.visit && keys.visit !== prevKeys.visit) herUpdate('visit');
     }
     st.keys = keys; st.first = false;
+  }
+  // A cat on its own doesn't take over the board: a small pixel cat glitches in on top of whatever is
+  // showing (her flight, Kodi's stocks...), plays, and glitches out. Works even when Kodi has locked the screen.
+  function catHack(cat) { const now = Date.now(); st.hackCat = cat; st.hackStart = now; st.hackUntil = now + 700 + showMs(cat, W, 1) + 500; }
+  function hackOverlay(now) {
+    const t = now - st.hackStart, left = st.hackUntil - now, glitch = t < 700 || left < 500;
+    if (glitch) {                                   // the "hack": rows tear sideways and static flickers
+      const rnd = n => Math.floor(Math.random() * n);
+      for (let k = 0; k < 6; k++) { const y = rnd(H), dx = rnd(17) - 8, row = fb.slice(y * W, y * W + W);
+        for (let x = 0; x < W; x++) fb[y * W + x] = row[(x - dx + W) % W]; }
+      for (let k = 0; k < 40; k++) px(rnd(W), rnd(H), [C.GREEN, C.PINK, C.CYAN, C.WHITE][rnd(4)]);
+      return;
+    }
+    const under = fb.slice(); clear();              // draw the cat alone to find its pixels...
+    catShow(st.hackCat, t - 700, 0, H - 22, W, 22, 1);
+    const cat = fb.slice(); fb.splice(0, W * H, ...under);
+    for (let i = 0; i < W * H; i++) if (cat[i]) {   // ...then cut a dark outline so the screen underneath stays readable
+      const x = i % W, y = (i / W) | 0;
+      for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) { const X = x + k, Y = y + j;
+        if (X >= 0 && Y >= 0 && X < W && Y < H && !cat[Y * W + X]) fb[Y * W + X] = null; }
+    }
+    for (let i = 0; i < W * H; i++) if (cat[i]) fb[i] = cat[i];
   }
   const ownerActive = () => !!(st.board && st.board.active && (st.board.screens || []).length);
   const ownerLock = () => ownerActive() && !!st.board.lock;
   function herUpdate(kind) {
     if (ownerLock() && !st.privateView) { if (kind === 'message') st.unseen = true; return; }
-    st.announceKind = kind; st.announceUntil = Date.now() + ANNOUNCE_MS; st.takeoverUntil = Date.now() + TAKEOVER_MS;
+    const catMs = kind === 'message' && st.msg && st.msg.cat ? showMs(resolveCat(st.msg.cat, st.msg.id), W, 2) + 600 : 0;
+    st.announceKind = kind; st.announceStart = Date.now(); st.announceUntil = Date.now() + Math.max(ANNOUNCE_MS, catMs); st.takeoverUntil = Date.now() + TAKEOVER_MS;
   }
   const herUrgent = () => st.state === 'air' || (st.visit && (st.visit.kind === 'way' || st.visit.kind === 'here'));
   function showOwnerNow(now) {
@@ -432,8 +531,9 @@ const FlightBoard = (() => {
   function messageScreen(now) {
     heart(0, 0, C.PINK); text(8, 0, 'FROM ' + st.name, C.PINK);
     const cat = st.msg.cat ? resolveCat(st.msg.cat, st.msg.id) : '';
-    if (cat && st.msg.text) { textBox(st.msg.text, 0, 9, W, 21, C.WHITE); drawCat(cat, now, 0, 30, W, 34); }
-    else if (cat) drawCat(cat, now, 0, 10, W, 54);
+    const tSlot = now % SLOT_MS;                    // the cat strolls through once each time this screen comes up
+    if (cat && st.msg.text) { textBox(st.msg.text, 0, 9, W, 21, C.WHITE); catShow(cat, tSlot, 0, 30, W, 34, 2); }
+    else if (cat) catShow(cat, tSlot, 0, 10, W, 54, 2);
     else textBox(st.msg.text, 0, 12, W, 52, C.WHITE);
   }
   function visitScreen(now) {
@@ -451,14 +551,14 @@ const FlightBoard = (() => {
   }
   function drawingScreen() { for (let i = 0; i < W * H; i++) { const v = parseInt(st.drawing[i], 16); if (v) fb[i] = PAL[v] || null; } }
   function announceScreen(now) {
-    const t = ANNOUNCE_MS - (st.announceUntil - now), k = st.announceKind, f = st.cur, v = st.visit;
+    const t = now - st.announceStart, k = st.announceKind, f = st.cur, v = st.visit;
     let title = 'MESSAGE!';            // titles are at most 10 letters so they fit at size 2
     if (k === 'takeoff') title = 'WHEELS UP!'; else if (k === 'landed') title = 'LANDED!'; else if (k === 'flight') title = 'NEW FLIGHT';
     else if (k === 'visit') title = v && v.kind === 'here' ? "SHE'S HERE" : v && v.kind === 'way' ? 'ON HER WAY' : 'COMING!';
     textCenter(2, title, C.AMBER, 2);
     if (k === 'message') {
       const cat = st.msg && st.msg.cat ? resolveCat(st.msg.cat, st.msg.id) : 'walk';
-      drawCat(cat, t, 0, 20, W, 44);
+      catShow(cat, t, 0, 20, W, 44, 2);
     } else if (k === 'visit') {
       const x = Math.min(-27 + Math.floor(t / 15), 50); sprite(CAR, x, 30 + (Math.floor(t / 200) % 2), C.PINK, 3);
     } else {
@@ -582,6 +682,10 @@ const FlightBoard = (() => {
   // ---------- what to show ----------
   let lastKey = '', forced = null;
   function frame(now) {
+    baseFrame(now);
+    if (!forced && st.state !== 'boot' && now < st.hackUntil && !alarmPhase(now) && !inNight(now)) hackOverlay(now);
+  }
+  function baseFrame(now) {
     clear();
     if (forced) { forced(now); return; }
     if (st.state === 'boot') { logo(30, 22); textCenter(36, 'CONNECTING...', C.DIM); return; }
@@ -591,14 +695,9 @@ const FlightBoard = (() => {
     if (ph === 'wake') { wakeScreen(now); return; }
     if (inNight(now) && !(st.board.night.wakeForHer && (now < st.announceUntil || now < st.takeoverUntil))) { nightScreen(now); return; }
     const owner = showOwnerNow(now);
-    if (!owner && now > st.nextInterlude && now > st.announceUntil) {   // a cat strolls by now and then
-      st.interludeUntil = now + INTERLUDE_MS; st.nextInterlude = now + INTERLUDE_EVERY;
-      st.interludeCat = ANIM_IDS[Math.floor(Math.random() * ANIM_IDS.length)];
-    }
     const key = [now < st.announceUntil, owner, now < st.interludeUntil, Math.floor(now / SLOT_MS)].join();
     if (key !== lastKey) { scrollX = W; lastKey = key; }
     if (now < st.announceUntil) { announceScreen(now); return; }
-    if (!owner && now < st.interludeUntil) { drawCat(st.interludeCat, INTERLUDE_MS - (st.interludeUntil - now), 0, 0, W, H); return; }
     if (owner) {
       const list = st.board.screens, s = list[Math.floor(now / SLOT_MS) % list.length];
       if (s === 'day') dayScreen(now); else if (s === 'weather') weatherScreen(); else if (s === 'stocks') stocksScreen(now);
@@ -609,7 +708,7 @@ const FlightBoard = (() => {
     const list = [];
     if (st.visit) list.push('visit');
     if (!st.visit || st.visit.kind !== 'here') list.push('flight');
-    if (st.msg && (st.msg.text || st.msg.cat)) list.push('message');
+    if (st.msg && st.msg.text) list.push('message');
     if (st.drawing) list.push('drawing');
     const s = list[Math.floor(now / SLOT_MS) % list.length];
     if (s === 'visit') visitScreen(now); else if (s === 'message') messageScreen(now); else if (s === 'drawing') drawingScreen(); else flightScreen(now);
@@ -787,7 +886,7 @@ const PageCat = (() => {
     swat: () => [{ pose:'sit', dur:.7 }, { pose:'crouch', dur:.8 },
                  { pose:'leap', dur:.7, leap:{ to: x + facing * 30, h: 75 }, enter() { setTimeout(() => { document.body.classList.add('pcBump'); setTimeout(() => document.body.classList.remove('pcBump'), 550); }, 320); } },
                  { pose:'swat', dur:1.8, tick(dt, k, t) { target.paws[0] = [112 + Math.sin(t * 14) * 6, 40 + Math.cos(t * 14) * 6]; } },
-                 { pose:'sit', dur:1.2, enter() { fx('oops'); } }],
+                 { pose:'sit', dur:1.2 }],
   };
 
   function buildPlan(v) {
@@ -799,7 +898,9 @@ const PageCat = (() => {
     const enterLeft = Math.random() < .5;
     x = enterLeft ? -CW : W() + CW; facing = enterLeft ? 1 : -1;
     const s = [{ ...go(spot()), pose:'stand' }];
-    if (v.note || v.from) s.push({ pose:'sit', dur: v.note ? 4.5 : 2.6, enter() { bubble(v.note || 'mrrp! \u{1F9E1}', v.from ? 'From ' + v.from : '', v.note ? 4800 : 2800); } });
+    // the cat never talks: only a note Kodi typed gets a bubble; otherwise it just sits and looks at her
+    if (v.note) s.push({ pose:'sit', dur: 4.5, enter() { bubble(v.note, v.from ? 'From ' + v.from : '', 4800); } });
+    else s.push({ pose:'sit', dur: 1.4 });
     acts.forEach((a, i) => { if (i) s.push({ ...go(spot()), pose:'stand' }); s.push(...ANTICS[a]()); });
     s.push({ pose:'sit', dur:.6, enter() { fx('❤'); } });
     s.push({ ...go(Math.random() < .5 ? -CW * 1.2 : W() + CW * 1.2), pose:'stand', exit:true });
@@ -907,7 +1008,7 @@ const PageCat = (() => {
             { pose:'sit', dur:.5 },
             { pose:'leap', dur:.9, leap:{ to: bx - facing * 40, h: heightTo(el) }, tick(dt, k) {
                 if (!dropped && k > .45) { dropped = true; if (carry) { carry.remove(); carry = null; } btns.forEach(unstash); } } },
-            { pose:'happy', dur:1.6, enter() { bubble('here you go \u{1F9E1}', '', 1800); } },
+            { pose:'happy', dur:1.6, enter() { fx('❤'); } },
             { ...go(Math.random() < .5 ? -CW * 1.2 : W() + CW * 1.2), pose:'stand', exit:true }];
   }
   function stash(b, i) {
@@ -926,7 +1027,7 @@ const PageCat = (() => {
   host.addEventListener('click', () => {
     if (!running || paused) return;
     paused = true; const keep = target; target = clone(P.happy); jumpY = 0;
-    fx('prrr'); fx('❤', 12); setTimeout(() => fx('❤', -6), 350);
+    fx('❤', 12); setTimeout(() => fx('❤', -6), 350);
     setTimeout(() => { target = keep; paused = false; }, 1800);
   });
   // step aside while she's typing so the cat never sits on the keyboard
