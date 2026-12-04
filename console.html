@@ -183,8 +183,9 @@
       <label>DAYS</label>
       <div class="chips" id="aDays"></div>
       <label class="check"><input type="checkbox" id="aSun" checked> sunrise glow for 10 min before</label>
+      <label class="check"><input type="checkbox" id="aFlash" checked> flash white to wake me (slow pulse)</label>
       <label class="check"><input type="checkbox" id="aSound"> beep (only if a buzzer is wired)</label>
-      <div class="hint">Ends on the day report. On the board: UP = snooze 9 min, DOWN = off.</div>
+      <div class="hint">Keeps going until you stop it, up to 30 min. On the board: UP = snooze 9 min, DOWN = off. Or STOP ALARM here.</div>
     </div>
     <div class="box">
       <div class="h">NIGHT MODE</div>
@@ -201,6 +202,7 @@
     </div>
     <button class="go" id="setSave">SAVE SETUP</button>
     <button class="go ghost" id="aTest">TEST ALARM NOW</button>
+    <button class="go ghost" id="aStop">STOP ALARM</button>
     <div class="out" id="setOut"></div>
     <div class="box" style="margin-top:12px"><div class="h">BOARD SECRETS.H</div>
       <div class="kv"><span>FEED_URL</span><span style="word-break:break-all" id="feedUrl"></span><script>document.getElementById('feedUrl').textContent = window.FW_API || '(not connected)';</script>
@@ -444,8 +446,9 @@ const FlightBoard = (() => {
     st.drawing = m && m.drawing && m.drawing.length === W * H ? m.drawing : null;
     st.visit = d.visit ? { kind: d.visit.kind, set: ms(d.visit.setUtc), eta: ms(d.visit.etaUtc) } : null;
     st.board = d.board || null; st.privateView = !!d.privateView; st.place = d.place || null;
-    if (st.board && st.board.alarmTest && !st.alarmTestSeen) { st.alarmTestSeen = true; st.alarmTestUntil = Date.now() + 60000; }
+    if (st.board && st.board.alarmTest && !st.alarmTestSeen) { st.alarmTestSeen = true; st.alarmTestUntil = Date.now() + TEST_MS; }
     if (st.board && !st.board.alarmTest) st.alarmTestSeen = false;
+    if (st.board && st.board.alarmStop) st.alarmTestUntil = 0;     // STOP in the console
     const keys = { msg: m ? m.id : '', visit: d.visit ? d.visit.kind + d.visit.setUtc : '', rev: d.flightsRev || '', board: d.board ? d.board.rev || '' : '' };
     if (!st.first) {
       if (prev === 'next' && st.state === 'air') herUpdate('takeoff');
@@ -548,6 +551,14 @@ const FlightBoard = (() => {
     if (way) textCenter(46, v.eta > now ? fmtDur((v.eta - now) / 1000) + ' AWAY' : 'ALMOST THERE', C.WHITE, 2);
     else textCenter(48, 'SEE YOU SOON', C.WHITE);
   }
+  // Live drawing: while she has the Draw pad open, the board shows it as she draws (a little behind), with a blinking LIVE dot
+  function setLive(v) { st.live = v && v.grid && v.grid.length === W * H ? { grid: v.grid, got: Date.now() } : null; }
+  function liveOn(now) { return !!(st.live && now - st.live.got < 20000); }   // nothing heard for 20 s: back to normal
+  function liveScreen(now) {
+    const g = st.live.grid;
+    for (let i = 0; i < W * H; i++) { const v = parseInt(g[i], 16); if (v) fb[i] = PAL[v] || null; }
+    if (now % 1000 < 600) { rect(W - 5, 1, 3, 3, '#ff2a2a'); }
+  }
   function drawingScreen() { for (let i = 0; i < W * H; i++) { const v = parseInt(st.drawing[i], 16); if (v) fb[i] = PAL[v] || null; } }
   function announceScreen(now) {
     const t = now - st.announceStart, k = st.announceKind, f = st.cur, v = st.visit;
@@ -636,11 +647,13 @@ const FlightBoard = (() => {
     bottomLine(`YEAR ${k(s.year.flights)} FLTS ${k(s.year.miles)} MI ${s.year.cities} CITIES` + (s.year.topRoute ? ' TOP ' + s.year.topRoute : ''), C.AMBER, 56);
   }
   // Morning alarm: warm sunrise glow, then the wake screen
+  // TEST ALARM speed-runs it: the 10-minute sunrise in 25 s (same colours and curve), 30 s of the wake screen, then 10 s of the day report
+  const TEST_SUN = 25000, TEST_WAKE = 30000, TEST_MS = TEST_SUN + TEST_WAKE + 10000;
   const hm = t => { const [h, m] = String(t || '07:00').split(':').map(Number); return h * 60 + m; };
   function alarmPhase(now) {
     const b = st.board; if (!b || st.privateView) return '';
-    if (now < st.alarmTestUntil) return now < st.alarmTestUntil - 45000 ? 'sunrise' : 'wake';
-    const a = b.alarm; if (!a || !a.on) return '';
+    if (now < st.alarmTestUntil) { const t = now - (st.alarmTestUntil - TEST_MS); return t < TEST_SUN ? 'sunrise' : t < TEST_SUN + TEST_WAKE ? 'wake' : 'day'; }
+    const a = b.alarm; if (!a || !a.on || b.alarmStop) return '';
     const d = new Date(now); if (!a.days.includes(d.getDay())) return '';
     const mins = d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60, at = hm(a.time);
     if (a.sunrise && mins >= at - 10 && mins < at) return 'sunrise';
@@ -652,7 +665,18 @@ const FlightBoard = (() => {
     for (let y = 0; y < H; y++) { const i = Math.min(sky.length - 1, Math.floor((y / H) * sky.length * glow)); rect(0, y, W, 1, sky[i]); }
     circle(64, 64 - Math.floor(glow * 20), 12, '#ffc040');
   }
+  // Alarm flash: the whole board pulses white about once a second (a slow breath, not a strobe), with the time in black.
+  // The real board caps the white brightness so the two panels stay well inside the 10 A supply.
+  const flashOn = () => Date.now() < st.alarmTestUntil ? !(st.board && st.board.alarmTestFlash === false) : !(st.board && st.board.alarm && st.board.alarm.flash === false);
+  function flashLevel(now) { return 0.5 - 0.5 * Math.cos(2 * Math.PI * (now % 1000) / 1000); }
+  function flashScreen(now) {
+    const v = Math.round(30 + 225 * flashLevel(now)), c = `rgb(${v},${v},${v})`;
+    rect(0, 0, W, H, c);
+    const d = new Date(now), t = `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')}`;
+    textCenter(10, 'WAKE UP', '#000000'); textCenter(26, t, '#000000', 3);
+  }
   function wakeScreen(now) {
+    if (flashOn() && Math.floor(now / 1000) % 8 < 6) { flashScreen(now); return; }   // flash 6 s, then 2 s of the good-morning screen
     sunriseScreen(now, 1);
     const d = new Date(now), h = d.getHours() % 12 || 12, t = `${h}:${String(d.getMinutes()).padStart(2, '0')}`;
     textCenter(3, 'GOOD MORNING', C.WHITE); textCenter(16, t, C.WHITE, 3);
@@ -682,17 +706,20 @@ const FlightBoard = (() => {
   let lastKey = '', forced = null;
   function frame(now) {
     baseFrame(now);
-    if (!forced && st.state !== 'boot' && now < st.hackUntil && !alarmPhase(now) && !inNight(now)) hackOverlay(now);
+    if (!forced && st.state !== 'boot' && now < st.hackUntil && !alarmPhase(now) && !inNight(now) && !liveOn(now)) hackOverlay(now);
   }
   function baseFrame(now) {
     clear();
     if (forced) { forced(now); return; }
     if (st.state === 'boot') { logo(30, 22); textCenter(36, 'CONNECTING...', C.DIM); return; }
     const ph = alarmPhase(now);
-    if (ph === 'sunrise') { const at = now < st.alarmTestUntil ? 1 - (st.alarmTestUntil - 45000 - now) / 15000 : 1 - (hm(st.board.alarm.time) - (new Date(now).getHours() * 60 + new Date(now).getMinutes() + new Date(now).getSeconds() / 60)) / 10;
+    if (ph === 'sunrise') { const at = now < st.alarmTestUntil ? (now - (st.alarmTestUntil - TEST_MS)) / TEST_SUN : 1 - (hm(st.board.alarm.time) - (new Date(now).getHours() * 60 + new Date(now).getMinutes() + new Date(now).getSeconds() / 60)) / 10;
                             sunriseScreen(now, Math.max(.05, Math.min(1, at))); return; }
     if (ph === 'wake') { wakeScreen(now); return; }
-    if (inNight(now) && !(st.board.night.wakeForHer && (now < st.announceUntil || now < st.takeoverUntil))) { nightScreen(now); return; }
+    if (ph === 'day') { dayScreen(now); return; }
+    const live = liveOn(now);
+    if (inNight(now) && !(st.board.night.wakeForHer && (live || now < st.announceUntil || now < st.takeoverUntil))) { nightScreen(now); return; }
+    if (live) { liveScreen(now); return; }
     const owner = showOwnerNow(now);
     const key = [now < st.announceUntil, owner, now < st.interludeUntil, Math.floor(now / SLOT_MS)].join();
     if (key !== lastKey) { scrollX = W; lastKey = key; }
@@ -733,7 +760,7 @@ const FlightBoard = (() => {
   // Render one still frame of a specific screen (used for the cat picker preview and the README previews)
   function renderStill(canvas, fn, t) { forced = fn; frame(t || Date.now()); forced = null; paint(canvas); }
 
-  return { showMs, W, H, mount, setFeed, paint, frame, renderStill, drawCat, clear, ANIM_IDS, anims: CATS.anims, state: st,
+  return { showMs, W, H, mount, setFeed, setLive, paint, frame, renderStill, drawCat, clear, ANIM_IDS, anims: CATS.anims, state: st,
     screens: { flightScreen, messageScreen, visitScreen, drawingScreen, announceScreen, dayScreen, weatherScreen, stocksScreen, mapScreen, statsScreen, wakeScreen, sunriseScreen, nightScreen } };
 })();
 </script>
@@ -865,7 +892,7 @@ let nMode = 'dim';
 document.querySelectorAll('#nMode .chip').forEach(c => c.onclick = () => { nMode = c.dataset.m; document.querySelectorAll('#nMode .chip').forEach(x => x.classList.toggle('on', x === c)); });
 function renderSetup() {
   const a = board.alarm, n = board.night;
-  $('aOn').checked = a.on; $('aTime').value = a.time; $('aSun').checked = a.sunrise; $('aSound').checked = a.sound;
+  $('aOn').checked = a.on; $('aTime').value = a.time; $('aSun').checked = a.sunrise; $('aSound').checked = a.sound; $('aFlash').checked = a.flash !== false;
   document.querySelectorAll('#aDays .chip').forEach(c => c.classList.toggle('on', a.days.includes(+c.dataset.day)));
   $('nOn').checked = n.on; $('nStart').value = n.start; $('nEnd').value = n.end; $('nWake').checked = n.wakeForHer;
   nMode = n.mode; document.querySelectorAll('#nMode .chip').forEach(c => c.classList.toggle('on', c.dataset.m === nMode));
@@ -873,14 +900,17 @@ function renderSetup() {
 }
 $('setSave').onclick = () => {
   out('setOut', 'saving…');
-  const alarm = { on: $('aOn').checked, time: $('aTime').value, sunrise: $('aSun').checked, sound: $('aSound').checked,
+  const alarm = { on: $('aOn').checked, time: $('aTime').value, sunrise: $('aSun').checked, sound: $('aSound').checked, flash: $('aFlash').checked,
                   days: [...document.querySelectorAll('#aDays .chip.on')].map(c => +c.dataset.day) };
   const night = { on: $('nOn').checked, start: $('nStart').value, end: $('nEnd').value, mode: nMode, wakeForHer: $('nWake').checked };
   run('saveBoard', { screens: board.screens, untilUtc: board.untilUtc, lock: board.lock, text: board.text, tickers: $('tTick').value, place: $('tCity').value, alarm, night })
     .then(r => { take(r); out('setOut', '> saved'); }).catch(e => out('setOut', e.message, true));
 };
 $('dKey').onclick = () => { $('dKey').textContent = data.displayKey || '?'; };
-$('aTest').onclick = () => run('saveBoardExtras', { testAlarm: true }).then(r => { take(r); out('setOut', '> alarm test sent. the board plays it within a minute'); }).catch(e => out('setOut', e.message, true));
+$('aTest').onclick = () => run('saveBoardExtras', { testAlarm: true, flash: $('aFlash').checked }).then(r => { take(r);
+  const fs = FlightBoard.state; if (fs.board) fs.board.alarmTestFlash = $('aFlash').checked;
+  fs.alarmTestSeen = true; fs.alarmTestUntil = Date.now() + 65000;   // the mirror plays it right away
+  out('setOut', '> alarm test: 25 s sped-up sunrise, 30 s wake screen, then the day report. the board starts within about 10 s'); }).catch(e => out('setOut', e.message, true));
 
 // ---- data ----
 function take(r) {
@@ -894,6 +924,11 @@ function take(r) {
 }
 $('okHere').onclick = () => { out('okOut', 'clearing…');
   run('ackVisit').then(r => { take(r); out('okOut', '> cleared. she sees that you saw it'); }).catch(e => out('okOut', e.message, true)); };
+$('aStop').onclick = () => run('saveBoardExtras', { stopAlarm: true }).then(r => { take(r); FlightBoard.state.alarmTestUntil = 0; out('setOut', '> alarm stopped. the board goes quiet within about 10 s'); }).catch(e => out('setOut', e.message, true));
+// her live drawing: a cheap check every 4 s while this page is open, so the mirror shows it as she draws
+let liveBusy = false;
+setInterval(() => { if (document.hidden || !data || liveBusy) return; liveBusy = true;
+  run('pollLive').then(v => { liveBusy = false; FlightBoard.setLive(v); }).catch(() => { liveBusy = false; }); }, 4000);
 function refreshMirror() { run('getMirror').then(d => FlightBoard.setFeed(d)).catch(() => {}); }
 function load() {
   run('getFlights').then(take).catch(e => { $('pinBox').style.display = ''; out('pinOut', e.message, true); });
