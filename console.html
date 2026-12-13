@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = '8c8707ca';
+window.FW_APP_VER = 'c78bf3ea';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -478,7 +478,7 @@ const FlightBoard = (() => {
       walk(tm + 6, w + off, trot, 110);
       return done();
     }
-    if (id === 'plane') { seg((w + 32 * s) / ((brief ? 30 : 16) * s) * 1000, -16 * s, w + 16 * s, ['planeBig'], 1000, { plane: true }); return done(); }
+    if (id === 'plane') { seg((w + 32 * s) / ((brief ? 30 : 22) * s) * 1000, -16 * s, w + 16 * s, ['planeBig'], 1000, { plane: true }); return done(); }
     if (id === 'chase') {                                                       // chases the yarn on, bats it, loses it behind him, chases it off
       if (brief) { walk(-off - 20 * s, w + off + 30 * s, 40 * s, 90, { yarn: 'ahead' }); return done(); }
       const a = mid - 8 * s, y0 = a + 14 * s, y1 = y0 + 16 * s, b = a + 12 * s, c = b + 12 * s;
@@ -506,9 +506,8 @@ const FlightBoard = (() => {
       pose(behind, ['stand'], 400, 1, { box: cl });
       seg(380, behind, on, ['stand'], 380, { box: cl, l1: up, arc: 3 * s });
       pose(on, ['sit0', 'sit1', 'sit2', 'sit1'], 300, 2, onCase());
-      turn(on, onCase()); pose(on, ['sit0', 'sitBlink', 'sit0'], 350, 1, onCase()); turn(on, onCase());
       pose(on, ['sit0'], 400, 1, onCase());
-      pose(on, ['sleep0', 'sleep1'], 900, 3, onCase({ fx: 'zzz' }));
+      pose(on, ['sleep0', 'sleep1'], 900, 2, onCase({ fx: 'zzz' }));
       pose(on, ['sit0'], 400, 1, onCase()); pose(on, ['sitBlink'], 300, 1, onCase());
       seg(380, on, behind, ['stand'], 380, { box: cl, l0: up, arc: 3 * s });
       walk(behind, w + off + 18 * s, trot, 110, { box: 'push' });
@@ -522,23 +521,22 @@ const FlightBoard = (() => {
       pose(p1, ['face', 'face', 'face', 'faceBlink'], 350, 2, hold(peek));
       rise(p1, peek, hid, 350);
       if (brief) return done();
-      rise(p2, hid, hid, 900);                                                  // out of sight, moving over
+      rise(p2, hid, hid, 600);                                                  // out of sight, moving over
       rise(p2, hid, peek, 500);
       pose(p2, ['face', 'faceBlink', 'face', 'face'], 350, 2, hold(peek));
       rise(p2, peek, hid, 300);
-      rise(mid, hid, hid, 900);
+      rise(mid, hid, hid, 600);
       rise(mid, hid, high, 1000);                                               // all the way up this time
-      pose(mid, ['face', 'face', 'face', 'faceBlink', 'faceBlink'], 350, 3, hold(high));   // slow blinks
+      pose(mid, ['face', 'face', 'face', 'faceBlink', 'faceBlink'], 350, 2, hold(high));   // slow blinks
       rise(mid, high, hid, 1100);                                               // sinks slowly back down
       return done();
     }
     if (id === 'nap') {                                                         // turns around once, curls up, sleeps, wakes, big stretch
       arrive(mid);
-      if (!brief) { turn(mid); turn(mid); }
-      pose(mid, ['sit0'], 400);
-      pose(mid, ['sleep0', 'sleep1'], 900, brief ? 2 : 5, { fx: 'zzz' });
-      pose(mid, ['sit0'], 400); pose(mid, ['sitBlink'], 300); pose(mid, ['sit0'], 300);
-      if (!brief) pose(mid, ['bow'], 1400);
+      if (!brief) { turn(mid); turn(mid); pose(mid, ['sit0'], 400); }
+      pose(mid, ['sleep0', 'sleep1'], 900, brief ? 1 : 3, { fx: 'zzz' });
+      if (!brief) { pose(mid, ['sit0'], 400); pose(mid, ['sitBlink'], 300); pose(mid, ['sit0'], 300); pose(mid, ['bow'], 1000); }
+      else { pose(mid, ['sit0'], 300); pose(mid, ['sitBlink'], 300); }
       leave(mid); return done();
     }
     if (id === 'stretch') {                                                     // long stretch, then the zoomies
@@ -560,23 +558,22 @@ const FlightBoard = (() => {
         pose(mid, ['bow'], 100, 10, { wiggle: true });
         pose(mid, ['stand'], 500);
         pose(mid, ['sit0'], 400); pose(mid, ['sitBlink'], 500);
-        turn(mid); swish(mid, 2); turn(mid);
       }
       pose(mid, ['sitBlink'], 300);
       leave(mid); return done();
     }
     if (id === 'hearts') {                                                      // turns to you and slow-blinks, hearts float up
-      arrive(mid); pose(mid, ['sit0'], 300); pose(mid, ['front'], 600);
-      pose(mid, ['front', 'front', 'front', 'frontBlink', 'frontBlink'], 300, brief ? 2 : 4, { fx: 'hearts' });
-      pose(mid, ['front'], 500);
+      arrive(mid); pose(mid, ['sit0'], 300); pose(mid, ['front'], brief ? 300 : 600);
+      pose(mid, ['front', 'front', 'front', 'frontBlink', 'frontBlink'], 300, brief ? 1 : 3, { fx: 'hearts' });
+      pose(mid, ['front'], brief ? 300 : 500);
       leave(mid); return done();
     }
     if (id === 'sixseven') {                                                    // sits up facing you and weighs it: six... seven... then fast
-      arrive(mid); pose(mid, ['front'], 600);
-      pose(mid, ['beg0', 'beg1'], 340, brief ? 4 : 6, { fx: 'sixseven' });
+      arrive(mid); pose(mid, ['front'], brief ? 400 : 600);
+      pose(mid, ['beg0', 'beg1'], 340, brief ? 3 : 4, { fx: 'sixseven' });
       if (!brief) {
         pose(mid, ['front'], 500); pose(mid, ['frontBlink'], 300); pose(mid, ['front'], 300);
-        pose(mid, ['beg0', 'beg1'], 150, 10, { fx: 'sixseven' });
+        pose(mid, ['beg0', 'beg1'], 150, 8, { fx: 'sixseven' });
         pose(mid, ['front'], 700);
       }
       leave(mid); return done();
@@ -586,9 +583,9 @@ const FlightBoard = (() => {
     const a = w * .3, b = w * .66;
     arrive(a);
     pose(a, ['front'], 1200); pose(a, ['frontBlink'], 500); pose(a, ['front'], 700);
-    pose(a, ['frontBlink'], 600); pose(a, ['front'], 500); pose(a, ['stand'], 300);
+    pose(a, ['stand'], 300);
     walk(a, b, v * .7, 200);
-    pose(b, ['sit0'], 300); swish(b, 3); pose(b, ['sitBlink'], 450); pose(b, ['sit0'], 400);
+    pose(b, ['sit0'], 300); swish(b, 2); pose(b, ['sitBlink'], 450); pose(b, ['sit0'], 400);
     leave(b); return done();
   }
   const showMs = (id, w, s, brief) => showPlan(id, w, s, brief).reduce((a, g) => a + g.ms, 0);
