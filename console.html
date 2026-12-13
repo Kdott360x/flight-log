@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = 'ee77cde9';
+window.FW_APP_VER = '3b27f0fe';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -113,7 +113,7 @@ window.FW_APP_VER = 'ee77cde9';
   </div>
 
   <div class="box" id="pinBox" style="margin-top:14px;display:none">
-    <div class="h">AUTH</div><input id="pin" type="password" inputmode="numeric" placeholder="PIN">
+    <div class="h">AUTH</div><input id="pin" type="password" autocomplete="off" placeholder="PIN or setup link">
     <button class="go" id="pinGo">CONNECT</button><div class="out" id="pinOut"></div>
   </div>
 
@@ -250,6 +250,17 @@ window.FW_APP_VER = 'ee77cde9';
     <button class="go ghost" id="aTest">TEST ALARM NOW</button>
     <button class="go ghost" id="aStop">STOP ALARM</button>
     <div class="out" id="setOut"></div>
+    <div class="box" style="margin-top:12px"><div class="h">PHONES · SETUP LINKS</div>
+      <div class="hint" style="margin-top:0">Each phone signs in with its own link, so nobody types a PIN. Make one and send it to that phone. There, copy the link,
+        open Flight Log from the home screen and tap Paste (a home screen app doesn't share Safari's sign-in). OFF signs that phone out.
+        Your PIN keeps working for this console and the Shortcut.</div>
+      <div id="keyList" class="log" style="margin-top:8px">tap SETUP to load…</div>
+      <div class="row" style="margin-top:8px"><div><label>FOR</label><select id="kWho"></select></div>
+        <div><label>NAME THIS PHONE</label><input id="kLabel" maxlength="40" placeholder="her iPhone"></div></div>
+      <button class="go ghost" id="kMake">MAKE SETUP LINK</button>
+      <div class="out" id="kOutL"></div>
+      <div id="kNew" style="display:none;word-break:break-all;font-size:12px;margin-top:6px"></div>
+    </div>
     <div class="box" style="margin-top:12px"><div class="h">BOARD SECRETS.H</div>
       <div class="kv"><span>FEED_URL</span><span style="word-break:break-all" id="feedUrl"></span><script>document.getElementById('feedUrl').textContent = (window.FW_API || '(not connected)') + '  · app ' + window.FW_APP_VER;</script>
         <span>DISPLAY_KEY</span><span style="word-break:break-all" id="dKey">tap to show</span></div>
@@ -1231,7 +1242,7 @@ $('aTest').onclick = () => run('saveBoardExtras', { testAlarm: true, flash: $('a
 // ---- data ----
 function take(r) {
   data = r; board = r.board;
-  if (!board) { out('pinOut', 'this PIN has no board. opening the flight app…'); location.href = 'index.html?view=app'; return; }
+  if (!board) { out('pinOut', 'this sign-in has no board. opening the flight app…'); location.href = 'index.html?view=app'; return; }
   $('pinBox').style.display = 'none';
   try { localStorage.setItem('fw_pin', pin()); } catch (e) {}
   if (!take.once) { take.once = true; pick = new Set(board.screens.length && (!board.untilUtc || Date.parse(board.untilUtc) > Date.now()) ? board.screens : []);
@@ -1298,12 +1309,50 @@ $('kDone').onclick = () => {
     .catch(e => { kDoneNow = false; out('kOut', e.message, true); });
 };
 
+// ---- phones (setup links) ----
+const appLink = k => (window.FW_API ? new URL('index.html', location.href).href.split(/[?#]/)[0] : 'index.html?view=app') + '#k=' + k;
+let keysData = null;
+function renderKeys(r) {
+  keysData = r;
+  const keep = $('kWho').value; $('kWho').innerHTML = r.people.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  const w = r.people.find(p => p.id !== r.owner); if (keep) $('kWho').value = keep; else if (w) $('kWho').value = w.id;
+  $('keyList').innerHTML = r.keys.length ? r.keys.map(k => `<div style="display:flex;gap:6px;align-items:center;padding:4px 0">
+      <span style="flex:1">${esc(k.label)} <span class="hint">· ${esc(k.name)} · ${k.used ? 'used ' + ago(k.used) : 'not opened yet'}</span></span>
+      <button class="chip" data-copy="${esc(k.key)}">COPY</button><button class="chip" data-ren="${esc(k.id)}">RENAME</button><button class="chip" data-off="${esc(k.id)}">OFF</button></div>`).join('')
+    : '<span class="hint">no setup links yet</span>';
+  $('keyList').querySelectorAll('[data-copy]').forEach(b => b.onclick = () => copyLink(b.dataset.copy));
+  $('keyList').querySelectorAll('[data-ren]').forEach(b => b.onclick = () => {
+    const k = keysData.keys.find(x => x.id === b.dataset.ren), name = prompt('Name this phone', k ? k.label : '');
+    if (name) run('renameKey', b.dataset.ren, name).then(renderKeys).catch(e => out('kOutL', e.message, true)); });
+  $('keyList').querySelectorAll('[data-off]').forEach(b => b.onclick = () => {
+    const k = keysData.keys.find(x => x.id === b.dataset.off);
+    if (confirm('Turn off ' + (k ? k.label : 'this link') + '? That phone will need a new link.'))
+      run('revokeKey', b.dataset.off).then(r => { renderKeys(r); out('kOutL', '> turned off'); }).catch(e => out('kOutL', e.message, true)); });
+}
+function copyLink(k) {
+  const url = appLink(k);
+  $('kNew').style.display = ''; $('kNew').textContent = url;
+  (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(() => out('kOutL', '> link copied. send it to that phone and open it there'))
+    .catch(() => out('kOutL', '> copy the link below and send it to that phone'));
+}
+function loadKeys() { run('listKeys').then(renderKeys).catch(e => out('kOutL', e.message, true)); }
+$('kMake').onclick = () => run('makeKey', $('kWho').value, $('kLabel').value.trim()).then(r => { renderKeys(r); $('kLabel').value = ''; copyLink(r.made); })
+  .catch(e => out('kOutL', e.message, true));
+document.querySelector('.tab[data-p="set"]').addEventListener('click', loadKeys);
+
 function refreshMirror() { run('getMirror').then(d => FlightBoard.setFeed(d)).catch(() => {}); }
 function load() {
-  run('getFlights').then(take).catch(e => { $('pinBox').style.display = ''; out('pinOut', e.message, true); });
+  run('getFlights').then(take).catch(e => {
+    // a PIN or link the server turns down is forgotten, and the 30 s refresh stops, so it can't trip the PIN lockout
+    if (/Wrong PIN|link was turned off|Too many wrong PINs/.test(e.message)) { data = null; $('pin').value = ''; try { localStorage.removeItem('fw_pin'); } catch (x) {} }
+    $('pinBox').style.display = ''; out('pinOut', e.message, true); });
 }
-$('pinGo').onclick = load;
-try { $('pin').value = localStorage.getItem('fw_pin') || ''; } catch (e) {}
+$('pinGo').onclick = () => { const m = $('pin').value.match(/k_[0-9a-f]{20,}/i); if (m) $('pin').value = m[0]; load(); };
+try {
+  const m = location.hash.match(/k_[0-9a-f]{20,}/i);   // Kodi's own setup link opened here
+  if (m) { localStorage.setItem('fw_pin', m[0]); history.replaceState(null, '', location.pathname + location.search); }
+  $('pin').value = localStorage.getItem('fw_pin') || '';
+} catch (e) {}
 if (pin()) load(); else $('pinBox').style.display = '';
 setInterval(() => { if (!document.hidden && data) load(); }, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && data) load(); });

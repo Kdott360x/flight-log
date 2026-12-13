@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = 'ee77cde9';
+window.FW_APP_VER = '3b27f0fe';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -114,9 +114,15 @@ window.FW_APP_VER = 'ee77cde9';
   </div>
   <h1>✈︎ Flight <span>Log</span> <span id="who" style="color:var(--dim);font-size:15px;font-weight:400"></span></h1>
 
-  <div class="card" id="pinCard">
-    <label style="margin-top:0">Your PIN</label>
-    <input id="pin" type="password" inputmode="numeric" placeholder="••••">
+  <input id="pin" type="hidden">
+  <div class="card" id="pinCard" style="display:none">
+    <div style="font-size:18px;font-weight:600">Set up this phone</div>
+    <div class="hint" id="setupWhy" style="margin-top:4px">Paste the setup link Kodi sent you. You only do this once.</div>
+    <input id="setupIn" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste the link here" style="margin-top:10px">
+    <div class="btns" style="margin-top:10px">
+      <button class="ghost" id="setupPaste">Paste</button>
+      <button id="setupGo">Set up</button>
+    </div>
   </div>
 
   <div class="card" id="fromCard" style="display:none">
@@ -1361,7 +1367,36 @@ const PageCat = (() => {
 
 <script>
 const APP_URL = '', VIEW = new URLSearchParams(location.search).get('view') || '';
-function savePin() { if (VIEW !== 'her') localStorage.setItem('fw_pin', $('pin').value); }
+// Who this phone is: a setup link (key "k_...", made by Kodi in the console) saved on the phone. Nobody types a PIN here.
+// Kodi's PIN also works in the setup box (it opens the console). A link or PIN the server turns down is forgotten
+// right away and every background check stops, so an old saved PIN can never lock the app out again.
+const keyIn = t => { const m = String(t || '').match(/k_[0-9a-f]{20,}/i); return m ? m[0] : ''; };
+function savePin() {
+  if (VIEW === 'her') return;
+  const v = $('pin').value;
+  if (/^k_/.test(v)) { localStorage.setItem('fw_key', v); localStorage.removeItem('fw_pin'); }
+  else localStorage.setItem('fw_pin', v);
+}
+function showSetup(why) {
+  $('pin').value = '';
+  $('pinCard').style.display = '';
+  if (why) { $('setupWhy').className = 'hint err'; $('setupWhy').textContent = why; }
+  $('list').innerHTML = '<div class="meta">Set up this phone to see your flights.</div>';
+  clearInterval(mirrorPoll); $('mirrorWrap').style.display = 'none';
+}
+function authFail(err) {
+  const m = String(err && err.message || err);
+  if (!/Wrong PIN|link was turned off|Too many wrong PINs/.test(m)) return false;
+  if (VIEW !== 'her') { try { localStorage.removeItem('fw_key'); localStorage.removeItem('fw_pin'); } catch (e) {} }
+  showSetup(/Too many/.test(m) ? m : /turned off/.test(m) ? m : 'That didn’t work. Ask Kodi for a new setup link.');
+  return true;
+}
+function setupWith(text) {
+  const t = String(text || '').trim(), k = keyIn(t);
+  if (!k && !/^\d{3,12}$/.test(t)) { $('setupWhy').className = 'hint err'; $('setupWhy').textContent = 'That isn’t a setup link. Copy the whole link Kodi sent and paste it here.'; return; }
+  $('pin').value = k || t; $('pinCard').style.display = 'none'; $('setupIn').value = '';
+  $('list').innerHTML = '<div class="meta">Loading…</div>'; load();
+}
 function renderFrom(m) {
   if (!m || !(m.text || '').trim()) { $('fromCard').style.display = 'none'; return; }
   $('fromCard').style.display = ''; $('fromWho').textContent = 'From ' + (m.from || 'Kodi') + ' 💌';
@@ -1418,8 +1453,19 @@ function showTz(inp, hint) {
   hint.textContent = c.length === 3 ? (TZ[c] ? TZ[c].split('/').pop().replace(/_/g, ' ') + ' time' : 'using your phone\'s time zone') : '';
 }
 
-try { $('pin').value = localStorage.getItem('fw_pin') || ''; } catch (e) {}
-// "view as her" (from Kodi's console): same app, acting as her, with Kodi's PIN
+try {
+  const fromLink = keyIn(location.hash);          // opened from the setup link itself
+  if (fromLink && VIEW !== 'her') { localStorage.setItem('fw_key', fromLink); history.replaceState(null, '', location.pathname + location.search); }
+  // "view as her" uses the console's sign-in (fw_pin holds Kodi's PIN or Kodi's own key)
+  $('pin').value = VIEW === 'her' ? (localStorage.getItem('fw_pin') || '') : (localStorage.getItem('fw_key') || localStorage.getItem('fw_pin') || '');
+} catch (e) {}
+$('setupGo').onclick = () => setupWith($('setupIn').value);
+$('setupIn').onkeydown = e => { if (e.key === 'Enter') setupWith($('setupIn').value); };
+$('setupPaste').onclick = async () => {
+  try { const t = await navigator.clipboard.readText(); $('setupIn').value = t; setupWith(t); }
+  catch (e) { $('setupIn').focus(); $('setupWhy').textContent = 'Tap the box, then Paste.'; }
+};
+// "view as her" (from Kodi's console): same app, acting as her, with Kodi's sign-in
 if (VIEW === 'her' && $('pin').value) {
   $('pin').value += '@her';
   const b = document.createElement('div');
@@ -1516,7 +1562,7 @@ function send(text, cat, drawing) {
   google.script.run
     .withSuccessHandler(r => { render(r); $('mmsg').textContent = (text || cat || drawing) ? 'Sent ✓' : 'Cleared';
       if (cat && !text && !drawing) ottoBusy(cat); })
-    .withFailureHandler(err => { $('mmsg').className = 'msg err'; $('mmsg').textContent = err.message; })
+    .withFailureHandler(err => { if (authFail(err)) return; $('mmsg').className = 'msg err'; $('mmsg').textContent = err.message; })
     .sendMessage($('pin').value, text, cat, drawing || '');
 }
 // ---- cat picker (the chip she taps is the whole picker; no preview, Kodi's call) ----
@@ -1565,7 +1611,7 @@ document.querySelectorAll('[data-min]').forEach(b => b.onclick = () => {
 function quick(fn, ...args) {
   $('qMsg').className = 'msg'; $('qMsg').textContent = 'Sending…';
   google.script.run.withSuccessHandler(r => { render(r); $('qMsg').textContent = fn === 'landedNow' ? 'Welcome back ✓' : 'Have a good flight ✓'; })
-    .withFailureHandler(err => { $('qMsg').className = 'msg err'; $('qMsg').textContent = err.message; })[fn]($('pin').value, ...args);
+    .withFailureHandler(err => { if (authFail(err)) return; $('qMsg').className = 'msg err'; $('qMsg').textContent = err.message; })[fn]($('pin').value, ...args);
 }
 $('qGo').onclick = () => quick('flyingNow', { from: $('qFrom').value, to: $('qTo').value, flight: $('qFlight').value }, qMin);
 $('qLand').onclick = () => quick('landedNow');
@@ -1581,7 +1627,7 @@ $('etaGo').onclick = () => {
 function visitCall(kind, eta, etaIso) {
   $('visitNow').textContent = 'Sending…';
   google.script.run.withSuccessHandler(render)
-    .withFailureHandler(err => { $('visitNow').innerHTML = '<span class="err">' + err.message + '</span>'; })
+    .withFailureHandler(err => { if (authFail(err)) return; $('visitNow').innerHTML = '<span class="err">' + err.message + '</span>'; })
     .setVisit($('pin').value, kind, eta || 0, etaIso || '');
 }
 document.querySelectorAll('[data-visit]').forEach(b => b.onclick = () => visitCall(b.dataset.visit));
@@ -1597,7 +1643,7 @@ function renderVisit(v, ack) {
 function icsCall(fn, ...args) {
   $('icsMsg').className = 'msg'; $('icsMsg').textContent = 'Syncing…';
   google.script.run.withSuccessHandler(r => { render(r); $('icsMsg').textContent = r.synced != null ? `Synced ✓ ${r.synced} new flight${r.synced === 1 ? '' : 's'}` : 'Saved ✓'; })
-    .withFailureHandler(err => { $('icsMsg').className = 'msg err'; $('icsMsg').textContent = err.message; })[fn]($('pin').value, ...args);
+    .withFailureHandler(err => { if (authFail(err)) return; $('icsMsg').className = 'msg err'; $('icsMsg').textContent = err.message; })[fn]($('pin').value, ...args);
 }
 $('icsSave').onclick = () => icsCall('saveScheduleLink', $('icsUrl').value);
 $('icsSync').onclick = () => icsCall('syncNow');
@@ -1637,7 +1683,7 @@ function call(fn, ...args) {
   $('add').disabled = true; $('msg').textContent = ''; $('msg').className = 'msg';
   google.script.run
     .withSuccessHandler(fl => { $('add').disabled = false; render(fl); $('msg').textContent = 'Saved ✓'; })
-    .withFailureHandler(err => { $('add').disabled = false; $('msg').className = 'msg err'; $('msg').textContent = err.message; })
+    .withFailureHandler(err => { $('add').disabled = false; if (authFail(err)) return; $('msg').className = 'msg err'; $('msg').textContent = err.message; })
     [fn](...args);
 }
 
@@ -1704,7 +1750,7 @@ function refreshMirror() {
     $('mirrorNote').textContent = d.ownerNote || '';
     $('mirrorWrap').style.display = '';
     if (!mirrorStarted) { mirrorStarted = true; FlightBoard.mount($('mirror')); }
-  }).getMirror($('pin').value);
+  }).withFailureHandler(authFail).getMirror($('pin').value);
 }
 // compact by default so it doesn't eat the screen; "bigger" is remembered on this phone
 $('mirrorWrap').classList.add('small');
@@ -1750,17 +1796,16 @@ setInterval(() => {
   google.script.run.withSuccessHandler(p => {
     applySteal(p.steal);
     if (p.visits && !PageCat.running) load();
-  }).pollCat($('pin').value);
+  }).withFailureHandler(authFail).pollCat($('pin').value);
 }, 6000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && $('pin').value) load(); });
 
 function load() {
-  if (!$('pin').value) { $('list').innerHTML = '<div class="meta">Enter your PIN to see your flights.</div>'; return; }
+  if (!$('pin').value) { showSetup(); return; }
   google.script.run.withSuccessHandler(r => { try { savePin(); } catch (e) {} render(r);
       refreshMirror(); clearInterval(mirrorPoll); mirrorPoll = setInterval(refreshMirror, 15000); })
-    .withFailureHandler(err => { $('list').innerHTML = '<div class="meta err">' + err.message + '</div>'; }).getFlights($('pin').value);
+    .withFailureHandler(err => { if (!authFail(err)) $('list').innerHTML = '<div class="meta err">' + err.message + '</div>'; }).getFlights($('pin').value);
 }
-$('pin').onchange = load;
 load();
 </script>
 </body>
