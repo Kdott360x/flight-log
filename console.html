@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = 'e443aa47';
+window.FW_APP_VER = 'ee77cde9';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -228,6 +228,12 @@ window.FW_APP_VER = 'e443aa47';
       <label>MODE</label>
       <div class="chips" id="nMode"><button class="chip on" data-m="dim">DIM</button><button class="chip" data-m="off">OFF</button></div>
       <label class="check"><input type="checkbox" id="nWake" checked> wake up for her updates</label>
+    </div>
+    <div class="box">
+      <div class="h">AUTO ROTATION</div>
+      <div class="chips" id="idleChips"></div>
+      <div class="row"><div><label>SECONDS PER SCREEN</label><input id="slotSec" type="number" inputmode="numeric" min="5" max="120" value="20"></div></div>
+      <div class="hint">What the board rotates when she isn't flying or sending anything. Tap to add or remove; the numbers are the order (remove and re-add to move one to the end). TICKER always stays up until every symbol has crawled past once; NEXT FLIGHT is skipped when she has none coming up. Nothing picked = her flight screen.</div>
     </div>
     <div class="box">
       <div class="h">OVERRIDE</div>
@@ -851,9 +857,9 @@ const FlightBoard = (() => {
     textRight(36, ch, col); sprite(up ? ['..X..', '.XXX.', 'XXXXX'] : ['XXXXX', '.XXX.', '..X..'], W - textW(ch) - 7, 38, col);
     // crawl band
     rect(0, 50, W, 14, '#0a0a14'); rect(0, 50, W, 1, C.AMBER);
-    const segs = list.map(q => ({ t: `${q.sym} ${q.price.toFixed(2)} `, c: (q.chg >= 0 ? '+' : '') + q.chg.toFixed(1) + '%', up: q.chg >= 0 }));
+    const segs = crawlSegs(list);
     const segW = q => textW(q.t) + textW(q.c) + 12, total = segs.reduce((a, q) => a + segW(q), 0);
-    let x = W - Math.floor(now / 30) % (total + W);
+    let x = W - Math.floor(onScreenMs(now) / 30) % (total + W);   // starts at the right edge each time the screen comes up
     for (let rep = 0; rep < 2; rep++) segs.forEach(q => {
       if (x < W && x + segW(q) > 0) { text(x, 54, q.t, C.WHITE); text(x + textW(q.t), 54, q.c, q.up ? C.GREEN : C.RED); px(x + segW(q) - 6, 57, C.AMBER); }
       x += segW(q);
@@ -960,10 +966,10 @@ const FlightBoard = (() => {
 
   // ---------- what to show ----------
   // When she isn't flying, isn't coming over and hasn't just sent anything, and Kodi has no override up, the board
-  // rotates day, weather (the week ahead), ticker and her week. Her phone never does (those are Kodi's screens).
-  const idleNow = now => !st.privateView && !!st.board && st.state !== 'air' && !st.visit && now >= st.takeoverUntil
+  // rotates the screens picked in the console (SETUP -> AUTO ROTATION). Her phone shows the same (Kodi's call, Dec 13).
+  const idleNow = now => !st.privateView && !!st.board && idleList().length > 0 && st.state !== 'air' && !st.visit && now >= st.takeoverUntil
     && !(st.drawing && now < (st.holdDrawing || 0));
-  const idleList = () => (st.board.idle || ['day', 'weather', 'stocks', 'week']).filter(s => s !== 'stocks' || (st.board.stocks || []).length);
+  const idleList = () => (st.board.idle || ['day', 'flight', 'weather', 'stocks', 'week']).filter(s => (s !== 'stocks' || (st.board.stocks || []).length) && (s !== 'flight' || (st.state === 'next' && st.cur)));
   let lastKey = '', forced = null;
   function frame(now) {
     baseFrame(now);
@@ -985,9 +991,17 @@ const FlightBoard = (() => {
       if (first < 0 && rot.last[mode]) { const i = list.indexOf(rot.last[mode]); if (i >= 0) first = (i + 1) % list.length; }
       rot.off = Math.max(0, first); rot.start = now; rot.sig = sig; rot.prefer = '';
     }
-    const s = list[(rot.off + Math.floor(((rot.held ? rot.eggAt : now) - rot.start) / SLOT_MS)) % list.length];
+    // each screen stays up for its own time (the ticker until every symbol has crawled past once), then the next one
+    const t = rot.held ? rot.eggAt : now;
+    for (let k = 0; k < list.length && t - rot.start >= screenMs(list[rot.off % list.length]); k++) { rot.start += screenMs(list[rot.off % list.length]); rot.off = (rot.off + 1) % list.length; }
+    const s = list[rot.off % list.length];
     rot.last[mode] = s; return s;
   }
+  const onScreenMs = now => (rot.held ? rot.eggAt : now) - rot.start;   // how long this screen has been up (paused while Otto plays)
+  const slotMs = () => Math.max(5, Math.min(120, +(st.board && st.board.slot) || 20)) * 1000;
+  const crawlSegs = list => list.map(q => ({ t: `${q.sym} ${q.price.toFixed(2)} `, c: (q.chg >= 0 ? '+' : '') + q.chg.toFixed(1) + '%', up: q.chg >= 0 }));
+  const crawlTotal = () => crawlSegs((st.board && st.board.stocks) || []).reduce((a, q) => a + textW(q.t) + textW(q.c) + 12, 0);
+  const screenMs = s => s === 'stocks' && st.board && (st.board.stocks || []).length ? Math.max(slotMs(), (crawlTotal() + W) * 30 + 300) : slotMs();
   function baseFrame(now) {
     clear();
     if (forced) { forced(now); return; }
@@ -1006,11 +1020,11 @@ const FlightBoard = (() => {
     const done = s => { st.screenNow = s; if (s !== lastKey) { scrollX = W; lastKey = s; } };   // restart scrolling text when the screen changes
     if (now < st.announceUntil) { rotBreak(); rot.prefer = st.rotPrefer2 || ''; done('announce'); announceScreen(now); return; }
     if (now < (st.messageOnceUntil || 0) && st.msg && st.msg.text) { rotBreak(); rot.prefer = st.rotPrefer2 || ''; done('message'); messageScreen(now); return; }
-    if (morning) { rotBreak(); const s = Math.floor((now - st.morningStart) / SLOT_MS) % 2 ? 'day' : 'weather'; done(s); if (s === 'day') dayScreen(now); else weatherScreen(); cornerIcons(); return; }
+    if (morning) { rotBreak(); const s = Math.floor((now - st.morningStart) / slotMs()) % 2 ? 'day' : 'weather'; done(s); if (s === 'day') dayScreen(now); else weatherScreen(); cornerIcons(); return; }
     if (owner || idleNow(now)) {
       const s = owner ? rotPick('owner', st.board.screens, now) : rotPick('idle', idleList(), now); done(s);
       if (s === 'day') dayScreen(now); else if (s === 'weather') weatherScreen(); else if (s === 'stocks') stocksScreen(now);
-      else if (s === 'week') weekScreen(now); else if (s === 'map') mapScreen(now); else if (s === 'stats') statsScreen();
+      else if (s === 'week') weekScreen(now); else if (s === 'flight') flightScreen(now); else if (s === 'map') mapScreen(now); else if (s === 'stats') statsScreen();
       else if (s === 'drawing') { const g = st.board.drawing || ''; if (g.length === W * H) for (let i = 0; i < W * H; i++) { const v = parseInt(g[i], 16); if (v) fb[i] = PAL[v] || null; } }
       else textBox(st.board.text || 'HELLO', 0, 0, W, H, C.WHITE);
       cornerIcons(); return;
@@ -1179,6 +1193,14 @@ function loadLog() {
   b.onclick = () => b.classList.toggle('on'); $('aDays').appendChild(b); });
 let nMode = 'dim';
 document.querySelectorAll('#nMode .chip').forEach(c => c.onclick = () => { nMode = c.dataset.m; document.querySelectorAll('#nMode .chip').forEach(x => x.classList.toggle('on', x === c)); });
+const IDLE_OPT = { day: 'DAY', flight: 'NEXT FLIGHT', weather: 'WEATHER', stocks: 'TICKER', week: 'HER WEEK', map: 'MAP', stats: 'STATS' };
+let idleSel = ['day', 'flight', 'weather', 'stocks', 'week'];
+function paintIdle() {
+  $('idleChips').innerHTML = Object.keys(IDLE_OPT).map(k => { const n = idleSel.indexOf(k);
+    return `<button class="chip${n >= 0 ? ' on' : ''}" data-i="${k}">${n >= 0 ? (n + 1) + ' ' : ''}${IDLE_OPT[k]}</button>`; }).join('');
+  document.querySelectorAll('#idleChips .chip').forEach(c => c.onclick = () => { const k = c.dataset.i;
+    idleSel = idleSel.includes(k) ? idleSel.filter(x => x !== k) : idleSel.concat(k); paintIdle(); });
+}
 function renderSetup() {
   const a = board.alarm, n = board.night;
   $('aOn').checked = a.on; $('aTime').value = a.time; $('aSun').checked = a.sunrise; $('aSound').checked = a.sound; $('aFlash').checked = a.flash !== false;
@@ -1186,6 +1208,7 @@ function renderSetup() {
   $('nOn').checked = n.on; $('nStart').value = n.start; $('nEnd').value = n.end; $('nWake').checked = n.wakeForHer;
   nMode = n.mode; document.querySelectorAll('#nMode .chip').forEach(c => c.classList.toggle('on', c.dataset.m === nMode));
   $('tTick').value = board.tickers || ''; $('tCity').value = board.place || '';
+  idleSel = (board.idleScreens || idleSel).slice(); paintIdle(); $('slotSec').value = board.slotSec || 20;
   $('oMin').value = board.overrideMin || 10; $('durAuto').textContent = (board.overrideMin || 10) + ' MIN';
   $('cityHint').style.color = board.place ? '' : 'var(--amber)';
 }
@@ -1195,7 +1218,8 @@ $('setSave').onclick = () => {
                   days: [...document.querySelectorAll('#aDays .chip.on')].map(c => +c.dataset.day) };
   const night = { on: $('nOn').checked, start: $('nStart').value, end: $('nEnd').value, mode: nMode, wakeForHer: $('nWake').checked };
   run('saveBoard', { screens: board.screens, untilUtc: board.untilUtc, lock: board.lock, text: board.text, tickers: $('tTick').value, place: $('tCity').value, alarm, night,
-                     overrideMin: Math.max(1, Math.min(240, +$('oMin').value || 10)) })
+                     overrideMin: Math.max(1, Math.min(240, +$('oMin').value || 10)),
+                     idleScreens: idleSel, slotSec: Math.max(5, Math.min(120, +$('slotSec').value || 20)) })
     .then(r => { take(r); refreshMirror(); $('durAuto').textContent = (board.overrideMin || 10) + ' MIN'; out('setOut', '> saved' + (board.place ? ' · weather for ' + board.place : ' · no weather city set')); }).catch(e => out('setOut', e.message, true));
 };
 $('dKey').onclick = () => { $('dKey').textContent = data.displayKey || '?'; };
