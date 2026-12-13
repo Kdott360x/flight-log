@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = 'be7ab403';
+window.FW_APP_VER = '5284c259';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -163,6 +163,7 @@ window.FW_APP_VER = 'be7ab403';
       <button class="go" id="sendGo">SEND</button>
       <div class="hint">Shows at the top of her app as "From Kodi". Hearts work.</div>
       <div class="out" id="sendOut"></div>
+      <div class="hint" id="toHer" style="margin-top:6px"></div>
     </div>
   </div>
 
@@ -1268,9 +1269,11 @@ $('release').onclick = () => { pick.clear(); paintScr(); saveScreens(true); };
 document.querySelectorAll('[data-q]').forEach(c => c.onclick = () => { $('sText').value = c.dataset.q; });
 $('sendGo').onclick = () => {
   if (!$('sText').value.trim()) return out('sendOut', 'type something first', true);
-  out('sendOut', 'sending…');
-  run('sendMessage', $('sText').value, false, '').then(r => { take(r); $('sText').value = ''; out('sendOut', '> sent. she sees it next time she opens the app'); })
-    .catch(e => out('sendOut', e.message, true));
+  if ($('sendGo').disabled) return;
+  out('sendOut', 'sending…'); $('sendGo').disabled = true;
+  run('sendMessage', $('sText').value, false, '').then(r => { $('sendGo').disabled = false; take(r); $('sText').value = ''; out('sendOut', '> sent. replaces your last note on her phone');
+      refreshMirror(); [5000, 10000, 16000, 25000].forEach(ms => setTimeout(refreshMirror, ms)); })
+    .catch(e => { $('sendGo').disabled = false; out('sendOut', e.message, true); });
 };
 
 // ---- CAT ----
@@ -1441,7 +1444,14 @@ $('kMake').onclick = () => run('makeKey', $('kWho').value, $('kLabel').value.tri
   .catch(e => out('kOutL', e.message, true));
 document.querySelector('.tab[data-p="set"]').addEventListener('click', loadKeys);
 
-function refreshMirror() { run('getMirror').then(d => FlightBoard.setFeed(d)).catch(() => {}); }
+function refreshMirror() { run('getMirror').then(d => { FlightBoard.setFeed(d); showToHer(d.toHer); }).catch(() => {}); }
+// SEND tab: where Kodi's last note to her is. Her open app picks a new note up within ~6 s and reports Seen.
+function showToHer(t) {
+  if (!t) return $('toHer').textContent = '';
+  const time = iso => new Date(iso).toLocaleTimeString([], { hour:'numeric', minute:'2-digit' });
+  $('toHer').innerHTML = t.seenUtc ? '<span style="color:var(--green,#2ee65c)">● seen ' + time(t.seenUtc) + '</span>'
+    : '<span style="color:var(--amber,#ffb454)">● delivered ' + time(t.sentUtc) + ' · not opened yet</span>' + (Date.now() - Date.parse(t.sentUtc) < 20000 ? ' <span style="opacity:.7">(pops up on her phone in a few seconds if her app is open)</span>' : '');
+}
 function load() {
   run('getFlights').then(take).catch(e => {
     // a PIN or link the server turns down is forgotten, and the 30 s refresh stops, so it can't trip the PIN lockout

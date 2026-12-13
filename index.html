@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = 'be7ab403';
+window.FW_APP_VER = '5284c259';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -103,6 +103,12 @@ window.FW_APP_VER = 'be7ab403';
   .cats { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
   .cats .tool { padding:6px 9px; }
   .current { font-size:14px; color:var(--dim); margin-top:10px; }
+  #fromCard.arrive { animation:arrive .7s cubic-bezier(.2,.9,.3,1.2), glow 2.4s ease-out; }
+  @keyframes arrive { from { opacity:0; transform:translateY(-10px) scale(.97); } to { opacity:1; transform:none; } }
+  @keyframes glow { 0%, 30% { border-color:var(--accent); box-shadow:0 0 18px rgba(255,180,84,.35); } 100% { box-shadow:none; } }
+  #fromPill { position:fixed; left:50%; bottom:calc(env(safe-area-inset-bottom) + 18px); transform:translate(-50%, 12px); width:auto; margin:0; z-index:6;
+              padding:8px 14px; font-size:14px; border-radius:999px; opacity:0; pointer-events:none; transition:opacity .3s, transform .3s; }
+  #fromPill.show { opacity:1; transform:translate(-50%, 0); pointer-events:auto; }
   .state { display:inline-flex; align-items:center; gap:6px; margin-top:6px; padding:4px 10px; border-radius:999px; font-size:13px;
            border:1px solid var(--line); color:var(--text); }
   .state::before { content:''; width:7px; height:7px; border-radius:50%; background:var(--dim); flex:none; }
@@ -135,6 +141,7 @@ window.FW_APP_VER = 'be7ab403';
     </div>
   </div>
 
+  <button id="fromPill" onclick="this.classList.remove('show');document.getElementById('fromCard').scrollIntoView({behavior:'smooth',block:'center'})">💌 New note from Kodi</button>
   <div class="card" id="fromCard" style="display:none">
     <div class="meta" id="fromWho">From Kodi</div>
     <div id="fromText" style="font-size:20px;font-weight:600;margin-top:6px"></div>
@@ -1509,11 +1516,32 @@ function setupWith(text) {
   $('pin').value = k || t; $('pinCard').style.display = 'none'; $('setupIn').value = '';
   $('list').innerHTML = '<div class="meta">Loading…</div>'; load();
 }
+// Kodi's notes: the 6 s check below sees a new one and pulls it in live. A new note glides in and glows, and a small
+// pill under the board points to it if it's off screen. Once it has been on her screen, her app tells Kodi (Seen).
+let fromShown = '';
 function renderFrom(m) {
-  if (!m || !(m.text || '').trim()) { $('fromCard').style.display = 'none'; return; }
+  if (!m || !(m.text || '').trim()) { $('fromCard').style.display = 'none'; fromShown = m ? m.id || '' : ''; return; }
+  const isNew = m.id && m.id !== fromShown; fromShown = m.id || '';
   $('fromCard').style.display = ''; $('fromWho').textContent = 'From ' + (m.from || 'Kodi') + ' 💌';
   $('fromText').textContent = m.text;
   $('fromWhen').textContent = m.sentUtc ? new Date(m.sentUtc).toLocaleString([], { weekday:'short', hour:'numeric', minute:'2-digit' }) : '';
+  let seenId = ''; try { seenId = localStorage.getItem('fw_from_seen') || ''; } catch (e) {}
+  if (isNew && m.id !== seenId) {
+    const c = $('fromCard'); c.classList.remove('arrive'); void c.offsetWidth; c.classList.add('arrive');
+    const r = c.getBoundingClientRect();
+    if (r.top < 0 || r.top > innerHeight - 60) { $('fromPill').classList.add('show'); clearTimeout(renderFrom.t); renderFrom.t = setTimeout(() => $('fromPill').classList.remove('show'), 8000); }
+  }
+  reportFromSeen();
+}
+let fromInView = false;   // "Seen" only once the note is actually on her screen
+setTimeout(() => new IntersectionObserver(es => { fromInView = es[0].isIntersecting; reportFromSeen(); }, { threshold: .6 }).observe($('fromCard')), 0);
+document.addEventListener('visibilitychange', () => reportFromSeen());
+function reportFromSeen() {
+  if (document.hidden || !fromInView || !fromShown || $('fromCard').style.display === 'none') return;
+  let seenId = ''; try { seenId = localStorage.getItem('fw_from_seen') || ''; } catch (e) {}
+  if (seenId === fromShown) return;
+  const id = fromShown;
+  google.script.run.withSuccessHandler(() => { try { localStorage.setItem('fw_from_seen', id); } catch (e) {} }).withFailureHandler(() => {}).fromSeen($('pin').value, id);
 }
 // IANA time zones for airports. Unknown airports fall back to this phone's time zone.
 const TZ = {
@@ -2003,7 +2031,7 @@ setInterval(() => {
   if (document.hidden || !$('pin').value) return;
   google.script.run.withSuccessHandler(p => {
     applySteal(p.steal);
-    if (p.visits && !PageCat.running) load();
+    if ((p.visits && !PageCat.running) || (p.from && p.from !== fromShown)) load();   // a cat visit or a new note from Kodi
   }).withFailureHandler(authFail).pollCat($('pin').value);
 }, 6000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && $('pin').value) load(); });
