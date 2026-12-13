@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = '85ba67be';
+window.FW_APP_VER = '16f1c496';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -917,7 +917,6 @@ const FlightBoard = (() => {
     const d = new Date(now), h = d.getHours() % 12 || 12, t = `${h}:${String(d.getMinutes()).padStart(2, '0')}`;
     textCenter(3, 'GOOD MORNING', C.WHITE); textCenter(16, t, C.WHITE, 3);
     const wx = st.board.weather; if (wx) textCenter(44, `${wx.temp}ø ${String(wx.desc).slice(0, 12)}`, C.WHITE);
-    if (st.place && st.place.how === 'at') textCenter(54, st.name + ' IN ' + st.place.code, C.PINK);
   }
   // Night mode
   function inNight(now) {
@@ -1031,7 +1030,7 @@ const FlightBoard = (() => {
     const done = s => { st.screenNow = s; if (s !== lastKey) { scrollX = W; lastKey = s; } };   // restart scrolling text when the screen changes
     if (announceOn(now)) { rotBreak(); rot.prefer = st.rotPrefer2 || ''; done('announce'); announceScreen(now); return; }
     if (now < (st.messageOnceUntil || 0) && st.msg && st.msg.text) { rotBreak(); rot.prefer = st.rotPrefer2 || ''; done('message'); messageScreen(now); return; }
-    if (morning) { rotBreak(); const s = Math.floor((now - st.morningStart) / slotMs()) % 2 ? 'day' : 'weather'; done(s); if (s === 'day') dayScreen(now); else weatherScreen(); cornerIcons(); return; }
+    if (morning) { rotBreak(); const s = Math.floor((now - st.morningStart) / slotMs()) % 2 ? 'day' : 'weather'; done(s); if (s === 'day') dayScreen(now); else weatherScreen(); return; }   // no status icons in the morning view
     if (owner || idleNow(now)) {
       const s = owner ? rotPick('owner', st.board.screens, now) : rotPick('idle', idleList(), now); done(s);
       if (s === 'day') dayScreen(now); else if (s === 'weather') weatherScreen(); else if (s === 'stocks') stocksScreen(now);
