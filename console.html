@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = '16f1c496';
+window.FW_APP_VER = '5afa4d2c';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -285,6 +285,31 @@ const US_MAP = ["...............................................................
 // MAP-END
 
 const FlightBoard = (() => {
+  // Times on the board's clock (its time zone from the server), so a phone in another time zone still shows the
+  // board's time, its alarm and night mode. Inside FlightBoard, Date means this.
+  const RealDate = globalThis.Date, offCache = { tz: '', at: 0, off: 0 };
+  let tzName = '';                                 // set from the feed
+  const boardTz = () => tzName;
+  function tzOff(ms) {                             // board-local minus UTC, in ms (refreshed once a minute)
+    const tz = boardTz(); if (!tz) return -new RealDate(ms).getTimezoneOffset() * 60000;
+    if (offCache.tz === tz && Math.abs(ms - offCache.at) < 60000) return offCache.off;
+    try {
+      const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new RealDate(ms)).map(x => [x.type, x.value]));
+      const off = RealDate.UTC(+p.year, p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(ms / 1000) * 1000;
+      Object.assign(offCache, { tz, at: ms, off }); return off;
+    } catch (e) { return -new RealDate(ms).getTimezoneOffset() * 60000; }
+  }
+  class BDate extends RealDate {
+    _l() { return new RealDate(this.getTime() + tzOff(this.getTime())); }
+    getHours() { return this._l().getUTCHours(); } getMinutes() { return this._l().getUTCMinutes(); } getSeconds() { return this._l().getUTCSeconds(); }
+    getDay() { return this._l().getUTCDay(); } getDate() { return this._l().getUTCDate(); } getMonth() { return this._l().getUTCMonth(); }
+    getFullYear() { return this._l().getUTCFullYear(); }
+    _set(f) { const off = tzOff(this.getTime()), l = new RealDate(this.getTime() + off); f(l); return this.setTime(l.getTime() - tzOff(l.getTime() - off)); }
+    setHours(...a) { return this._set(l => l.setUTCHours(...a)); }
+    setDate(d) { return this._set(l => l.setUTCDate(d)); }
+  }
+  const Date = BDate;
   const W = 128, H = 64;
   const C = { AMBER:'#ff9600', WHITE:'#e6e6e6', DIM:'#5a5a78', TRACK:'#23233a', GREEN:'#28dc5a', BLUE:'#3c8cff',
     PINK:'#ff5a96', RED:'#e21933', DARKRED:'#820a19', YELLOW:'#ffd200', GREY:'#9696a5', CYAN:'#28d2eb', OFF:null };
@@ -625,7 +650,7 @@ const FlightBoard = (() => {
     st.msg = m ? { id: m.id, text: m.led != null ? m.led : (m.text || ''), cat: m.cat === true ? 'random' : (m.cat || ''), seen: !!m.seenUtc } : null;
     st.drawing = m && m.drawing && m.drawing.length === W * H ? m.drawing : null;
     st.visit = d.visit ? { kind: d.visit.kind, set: ms(d.visit.setUtc), eta: ms(d.visit.etaUtc) } : null;
-    st.board = d.board || null; st.privateView = !!d.privateView; st.ownerName = d.ownerName || ''; st.herCopy = !!d.herCopy; st.place = d.place || null;
+    st.board = d.board || null; tzName = (d.board && d.board.tz) || tzName; st.health = d.health || null; st.privateView = !!d.privateView; st.ownerName = d.ownerName || ''; st.herCopy = !!d.herCopy; st.place = d.place || null;
     if (st.board && st.board.alarmTest && !st.alarmTestSeen) { st.alarmTestSeen = true; st.alarmTestUntil = Date.now() + TEST_MS; }
     if (st.board && !st.board.alarmTest) st.alarmTestSeen = false;
     if (st.board && st.board.alarmStop) st.alarmTestUntil = 0;     // STOP in the console
@@ -921,7 +946,20 @@ const FlightBoard = (() => {
   // However the alarm ends (stopped, or ran out), the board then holds a morning view for 10 minutes: weather, then the day.
   const TEST_SUN = 25000, TEST_WAKE = 30000, TEST_MS = TEST_SUN + TEST_WAKE, MORNING_MS = 10 * 60000;
   const hm = t => { const [h, m] = String(t || '07:00').split(':').map(Number); return h * 60 + m; };
+  // Redundancy (Kodi, Dec 13): the real board reports what it is showing every 10 s. For the alarm and night mode the
+  // mirror goes by that report while it's fresh, so it never shows a sunrise the board isn't showing (or misses one).
+  function boardSays(now) {
+    const h = st.health; if (!h || !h.screen || !h.at || !st.board) return null;
+    return now - Date.parse(h.at) < 30000 ? h.screen : null;
+  }
   function alarmPhase(now) {
+    const ph = alarmPhaseCalc(now), b = boardSays(now);
+    if (b == null) return ph;
+    if (b === 'sunrise') return ph || 'sunrise';
+    if (b === 'alarm') return ph || 'wake';
+    return '';
+  }
+  function alarmPhaseCalc(now) {
     const b = st.board; if (!b || st.privateView) return '';
     if (now < st.alarmTestUntil) { const t = now - (st.alarmTestUntil - TEST_MS); return t < TEST_SUN ? 'sunrise' : 'wake'; }
     const a = b.alarm; if (!a || !a.on || b.alarmStop) return '';
@@ -955,6 +993,10 @@ const FlightBoard = (() => {
   }
   // Night mode
   function inNight(now) {
+    const b = boardSays(now); if (b != null && !st.privateView) return b === 'night';
+    return inNightCalc(now);
+  }
+  function inNightCalc(now) {
     const n = st.board && st.board.night; if (!n || !n.on || st.privateView) return false;
     const d = new Date(now), m = d.getHours() * 60 + d.getMinutes(), a = hm(n.start), b = hm(n.end);
     return a <= b ? m >= a && m < b : m >= a || m < b;
