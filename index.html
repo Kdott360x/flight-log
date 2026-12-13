@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = '5afa4d2c';
+window.FW_APP_VER = '8c8707ca';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -837,17 +837,23 @@ const FlightBoard = (() => {
   // Her week as a calendar: a column per day (today first), with her first departure time and where each leg lands.
   // A day with no flights between two legs that meet in the same city shows that city in pink (a layover).
   const hourAP = t => { const d = new Date(t); return `${d.getHours() % 12 || 12}${d.getHours() < 12 ? 'A' : 'P'}`; };
+  const HOME_BASE = 'BOS';                         // her base
   function weekScreen(now) {
     const legs = (st.board.week || []).map(f => ({ ...f, dep: ms(f.depUtc), arr: ms(f.arrUtc) })).sort((a, b) => a.dep - b.dep);
     const day0 = new Date(now); day0.setHours(0, 0, 0, 0);
     for (let i = 0; i < 7; i++) {
       const a = new Date(day0); a.setDate(a.getDate() + i); const b = new Date(a); b.setDate(b.getDate() + 1);
-      if (i % 2) rect(colX(i) - 1, 0, COL + 1, H, '#1c1c3c');          // every other day on a dark stripe so the codes don't run together
-      colText(i, 1, DAYS[a.getDay()].slice(0, 2), i ? C.WHITE : C.AMBER); colText(i, 10, String(a.getDate()), i ? C.GREY : C.AMBER);
       const today = legs.filter(f => f.dep >= +a && f.dep < +b);
+      // where she is: after her last landing, else where her next flight leaves from, else home
+      const prev = legs.filter(f => f.arr <= +a).pop(), next = legs.find(f => f.dep >= +b);
+      const at = prev ? prev.to : next ? next.from : HOME_BASE, end = today.length ? today[today.length - 1].to : at;
+      const home = end === HOME_BASE;                  // Kodi (Dec 13): days she's in Boston (home all day, or home that night) glow warm
+      if (home) rect(colX(i) - 1, 0, COL + 1, H, i % 2 ? '#4a2600' : '#2a1500');   // two warm shades so days stay apart
+      else if (i % 2) rect(colX(i) - 1, 0, COL + 1, H, '#1c1c3c');          // every other day on a dark stripe so the codes don't run together
+      colText(i, 1, DAYS[a.getDay()].slice(0, 2), i ? C.WHITE : C.AMBER); colText(i, 10, String(a.getDate()), i ? C.GREY : C.AMBER);
       if (!today.length) {
-        const prev = legs.filter(f => f.arr <= +a).pop(), next = legs.find(f => f.dep >= +b);
-        if (prev && next && prev.to === next.from && next.dep - prev.arr < 60 * 3600e3) colText(i, 30, prev.to, C.PINK);
+        if (at === HOME_BASE) sprite(HOUSE, colX(i) + 5, 29, C.AMBER);   // home all day
+        else if (prev && next && prev.to === next.from && next.dep - prev.arr < 60 * 3600e3) colText(i, 30, prev.to, C.PINK);
         else rect(colX(i) + 6, 33, 5, 1, C.DIM);
         continue;
       }
