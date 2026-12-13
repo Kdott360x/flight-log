@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = '25f9d23a';
+window.FW_APP_VER = '8b9f0237';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -764,11 +764,45 @@ const FlightBoard = (() => {
       text(textW(t) + 6, 45 + shown * 10, String(e.title).toUpperCase().slice(0, Math.floor((W - textW(t) - 6) / 6)), C.WHITE); shown++; }
     if (!shown) text(0, 45, 'NOTHING ELSE TODAY', C.DIM);
   }
+  // Seven 18-px columns across the board, today first (the weather and week screens share them)
+  const COL = 18, colX = i => i * COL + 1, colText = (i, y, s, c) => text(colX(i) + Math.floor((COL - (textW(s) - 1)) / 2), y, s, c);
+  // The week ahead: now on top, then a column per day (icon, high, low, and a blue bar for the chance of rain)
   function weatherScreen() {
     const wx = st.board.weather;
     if (!wx) { if (st.board.hasCity === false) { textCenter(20, 'SET A CITY', C.AMBER); textCenter(32, 'IN SETUP', C.DIM); } else textCenter(28, 'WEATHER LOADING', C.DIM); return; }
-    weatherIcon(wx.icon, 2, 6, 3); text(50, 4, String(wx.temp), C.WHITE, 3); text(50 + textW(String(wx.temp), 3), 4, 'ø', C.WHITE, 2);
-    text(50, 32, String(wx.desc).slice(0, 13), C.AMBER); text(50, 43, `H ${wx.hi}  L ${wx.lo}`, C.WHITE); text(50, 54, `RAIN ${wx.rain}%`, C.BLUE);
+    const now = `${wx.temp}ø`; text(1, 1, now, C.WHITE); text(textW(now) + 5, 1, String(wx.desc).slice(0, 20 - now.length), C.AMBER);
+    rect(0, 10, W, 1, C.TRACK);
+    (wx.days || []).slice(0, 7).forEach((d, i) => {
+      colText(i, 13, String(d.dow).slice(0, 2), i ? C.WHITE : C.AMBER);
+      weatherIcon(d.icon, colX(i) + 1, 23);
+      colText(i, 38, String(d.hi), C.WHITE); colText(i, 47, String(d.lo), C.GREY);
+      rect(colX(i) + 1, 58, 15, 2, C.TRACK); const r = Math.round(15 * Math.min(100, d.rain || 0) / 100); if (r) rect(colX(i) + 1, 58, r, 2, C.BLUE);
+    });
+    if (!wx.days) { text(1, 20, `H ${wx.hi}  L ${wx.lo}`, C.WHITE); text(1, 32, `RAIN ${wx.rain}%`, C.BLUE); }   // older server: today only
+  }
+  // Her week as a calendar: a column per day (today first), with her first departure time and where each leg lands.
+  // A day with no flights between two legs that meet in the same city shows that city in pink (a layover).
+  const hourAP = t => { const d = new Date(t); return `${d.getHours() % 12 || 12}${d.getHours() < 12 ? 'A' : 'P'}`; };
+  function weekScreen(now) {
+    const legs = (st.board.week || []).map(f => ({ ...f, dep: ms(f.depUtc), arr: ms(f.arrUtc) })).sort((a, b) => a.dep - b.dep);
+    const day0 = new Date(now); day0.setHours(0, 0, 0, 0);
+    for (let i = 0; i < 7; i++) {
+      const a = new Date(day0); a.setDate(a.getDate() + i); const b = new Date(a); b.setDate(b.getDate() + 1);
+      if (i % 2) rect(colX(i) - 1, 0, COL + 1, H, '#1c1c3c');          // every other day on a dark stripe so the codes don't run together
+      colText(i, 1, DAYS[a.getDay()].slice(0, 2), i ? C.WHITE : C.AMBER); colText(i, 10, String(a.getDate()), i ? C.GREY : C.AMBER);
+      const today = legs.filter(f => f.dep >= +a && f.dep < +b);
+      if (!today.length) {
+        const prev = legs.filter(f => f.arr <= +a).pop(), next = legs.find(f => f.dep >= +b);
+        if (prev && next && prev.to === next.from && next.dep - prev.arr < 60 * 3600e3) colText(i, 30, prev.to, C.PINK);
+        else rect(colX(i) + 6, 33, 5, 1, C.DIM);
+        continue;
+      }
+      colText(i, 21, hourAP(today[0].dep), C.CYAN);
+      const rows = today.length > 4 ? today.slice(0, 3) : today;
+      rows.forEach((f, k) => colText(i, 30 + k * 9, f.to, now >= f.arr ? C.GREY : now >= f.dep ? C.AMBER : C.WHITE));
+      if (today.length > 4) colText(i, 57, '+' + (today.length - 3), C.DIM);
+    }
+    rect(0, 19, W, 1, C.TRACK);
   }
   // TV-style ticker: the biggest mover up top, all symbols crawling along the bottom
   function stocksScreen(now) {
@@ -876,6 +910,11 @@ const FlightBoard = (() => {
   }
 
   // ---------- what to show ----------
+  // When she isn't flying, isn't coming over and hasn't just sent anything, and Kodi has no override up, the board
+  // rotates day, weather (the week ahead), ticker and her week. Her phone never does (those are Kodi's screens).
+  const idleNow = now => !st.privateView && !!st.board && st.state !== 'air' && !st.visit && now >= st.takeoverUntil
+    && !(st.drawing && now < (st.holdDrawing || 0));
+  const idleList = () => (st.board.idle || ['day', 'weather', 'stocks', 'week']).filter(s => s !== 'stocks' || (st.board.stocks || []).length);
   let lastKey = '', forced = null;
   function frame(now) {
     baseFrame(now);
@@ -902,10 +941,10 @@ const FlightBoard = (() => {
     if (key !== lastKey) { scrollX = W; lastKey = key; }
     if (now < st.announceUntil) { announceScreen(now); return; }
     if (morning) { if (Math.floor((now - st.morningStart) / SLOT_MS) % 2) dayScreen(now); else weatherScreen(); cornerIcons(); return; }
-    if (owner) {
-      const list = st.board.screens, s = list[slotNow(now) % list.length]; st.screenNow = s;
+    if (owner || idleNow(now)) {
+      const list = owner ? st.board.screens : idleList(), s = list[slotNow(now) % list.length]; st.screenNow = s;
       if (s === 'day') dayScreen(now); else if (s === 'weather') weatherScreen(); else if (s === 'stocks') stocksScreen(now);
-      else if (s === 'map') mapScreen(now); else if (s === 'stats') statsScreen();
+      else if (s === 'week') weekScreen(now); else if (s === 'map') mapScreen(now); else if (s === 'stats') statsScreen();
       else if (s === 'drawing') { const g = st.board.drawing || ''; if (g.length === W * H) for (let i = 0; i < W * H; i++) { const v = parseInt(g[i], 16); if (v) fb[i] = PAL[v] || null; } }
       else textBox(st.board.text || 'HELLO', 0, 0, W, H, C.WHITE);
       cornerIcons(); return;
@@ -940,7 +979,7 @@ const FlightBoard = (() => {
   function renderStill(canvas, fn, t) { forced = fn; frame(t || Date.now()); forced = null; paint(canvas); }
 
   return { showMs, W, H, mount, setFeed, setLive, paint, frame, renderStill, drawCat, clear, ANIM_IDS, anims: CATS.anims, state: st,
-    screens: { flightScreen, messageScreen, visitScreen, drawingScreen, announceScreen, dayScreen, weatherScreen, stocksScreen, mapScreen, statsScreen, wakeScreen, sunriseScreen, nightScreen } };
+    screens: { flightScreen, messageScreen, visitScreen, drawingScreen, announceScreen, dayScreen, weatherScreen, stocksScreen, weekScreen, mapScreen, statsScreen, wakeScreen, sunriseScreen, nightScreen } };
 })();
 </script>
 
