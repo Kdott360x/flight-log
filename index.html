@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = '8b9f0237';
+window.FW_APP_VER = 'f53bed7f';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -580,10 +580,11 @@ const FlightBoard = (() => {
     st.cur = d.flight ? { ...d.flight, dep: ms(d.flight.depUtc), arr: ms(d.flight.arrUtc) } : null;
     st.last = d.last || null;
     const m = d.message;
-    st.msg = m ? { id: m.id, text: m.led != null ? m.led : (m.text || ''), cat: m.cat === true ? 'random' : (m.cat || '') } : null;
+    const wasSeen = !!(st.msg && st.msg.seen && m && st.msg.id === m.id);
+    st.msg = m ? { id: m.id, text: m.led != null ? m.led : (m.text || ''), cat: m.cat === true ? 'random' : (m.cat || ''), seen: !!m.seenUtc } : null;
     st.drawing = m && m.drawing && m.drawing.length === W * H ? m.drawing : null;
     st.visit = d.visit ? { kind: d.visit.kind, set: ms(d.visit.setUtc), eta: ms(d.visit.etaUtc) } : null;
-    st.board = d.board || null; st.privateView = !!d.privateView; st.place = d.place || null;
+    st.board = d.board || null; st.privateView = !!d.privateView; st.ownerName = d.ownerName || ''; st.place = d.place || null;
     if (st.board && st.board.alarmTest && !st.alarmTestSeen) { st.alarmTestSeen = true; st.alarmTestUntil = Date.now() + TEST_MS; }
     if (st.board && !st.board.alarmTest) st.alarmTestSeen = false;
     if (st.board && st.board.alarmStop) st.alarmTestUntil = 0;     // STOP in the console
@@ -597,6 +598,9 @@ const FlightBoard = (() => {
         else herUpdate('message');
       }
       if (keys.visit && keys.visit !== prevKeys.visit) herUpdate('visit');
+      // Kodi opened her message (OPEN in the console or UP on the board): it plays once, then back to her flight
+      if (keys.msg && keys.msg === prevKeys.msg && st.msg.seen && !wasSeen && st.msg.text && !st.opening) openMessage();
+      if (st.opening && st.msg && st.msg.seen) st.opening = false;
       // Kodi just changed the board (override, release, or OK on "I'm here"): that wins over her takeover right away
       if (keys.board && prevKeys.board && keys.board !== prevKeys.board) { st.takeoverUntil = 0; st.announceUntil = 0;
         if (st.board && !st.board.alarmStop && !st.board.alarmTest) st.morningUntil = 0; }   // an override ends the morning view
@@ -631,7 +635,7 @@ const FlightBoard = (() => {
   }
   function catHack(cat, egg) {
     const now = Date.now(); st.hackCat = cat; st.hackStart = now; st.hackUntil = now + 700 + showMs(cat, W, 1) + 500;
-    st.hackEgg = !!egg; st.hackSlot = Math.floor(now / SLOT_MS); st.hackY = cat === 'egg_ticker' ? 50 - 22 : H - 22;
+    st.hackEgg = !!egg; st.hackY = cat === 'egg_ticker' ? 50 - 22 : H - 22;
   }
   function hackOverlay(now) {
     const t = now - st.hackStart, left = st.hackUntil - now, glitch = t < 700 || left < 500;
@@ -654,6 +658,12 @@ const FlightBoard = (() => {
   }
   const ownerActive = () => !!(st.board && st.board.active && (st.board.screens || []).length);
   const ownerLock = () => ownerActive() && !!st.board.lock;
+  // Her text messages wait in an envelope until Kodi opens them; then the message plays once and her app shows Seen
+  const needsOpen = () => !!(st.msg && st.msg.text && !st.drawing && !st.msg.seen && !st.opening);
+  function openMessage(here) {
+    if (here) st.opening = true;                     // the console's OPEN: the mirror plays it now, the server catches up
+    st.messageOnceUntil = Date.now() + SLOT_MS; st.announceUntil = 0; st.unseen = false; st.rotPrefer2 = 'flight';
+  }
   function herUpdate(kind) {
     if (ownerLock() && !st.privateView) { if (kind === 'message') st.unseen = true; return; }
     const catMs = kind === 'message' && st.msg && st.msg.cat ? showMs(resolveCat(st.msg.cat, st.msg.id), W, 2) + 600 : 0;
@@ -664,6 +674,7 @@ const FlightBoard = (() => {
       if (Date.now() - (st.liveSeen || 0) < 60000) { st.announceUntil = 0; st.holdDrawing = Date.now() + 60000; }
     }
     st.takeoverUntil = Date.now() + (kind === 'visit' && st.visit && st.visit.kind === 'here' ? 5 * 60000 : TAKEOVER_MS);   // "I'm here": 5 min or Kodi's OK
+    st.rotPrefer2 = kind === 'visit' ? 'visit' : kind === 'message' && needsOpen() ? 'envelope' : 'flight';
   }
   const herUrgent = () => st.state === 'air' || (st.visit && (st.visit.kind === 'way' || st.visit.kind === 'here'));
   function showOwnerNow(now) {
@@ -704,7 +715,7 @@ const FlightBoard = (() => {
   function messageScreen(now) {
     heart(0, 0, C.PINK); text(8, 0, 'FROM ' + st.name, C.PINK);
     const cat = st.msg.cat ? resolveCat(st.msg.cat, st.msg.id) : '';
-    const tSlot = now % SLOT_MS;                    // the cat strolls through once each time this screen comes up
+    const tSlot = now + SLOT_MS - (st.messageOnceUntil || 0);   // the cat strolls through once while the message is up
     if (cat && st.msg.text) { textBox(st.msg.text, 0, 9, W, 21, C.WHITE); catShow(cat, tSlot, 0, 30, W, 34, 2, true); }
     else if (cat) catShow(cat, tSlot, 0, 10, W, 54, 2, true);
     else textBox(st.msg.text, 0, 12, W, 52, C.WHITE);
@@ -902,10 +913,24 @@ const FlightBoard = (() => {
     textCenter(26, t, '#3a0a0a', 2);
     if (st.state === 'air') sprite(PLANE_MINI, W - 6, 58, '#3a2400');
   }
+  function envelopeScreen(now) {                    // her message waiting for Kodi: a sealed envelope with a heart
+    heart(0, 0, C.PINK); text(8, 0, 'FROM ' + st.name, C.PINK);
+    const x = 40, y = 14, w = 48, h = 30;
+    rect(x, y, w, 1, C.WHITE); rect(x, y + h - 1, w, 1, C.WHITE); rect(x, y, 1, h, C.WHITE); rect(x + w - 1, y, 1, h, C.WHITE);
+    line(x, y, x + w / 2, y + h / 2, C.WHITE); line(x + w - 1, y, x + w / 2 - 1, y + h / 2, C.WHITE);
+    line(x, y + h - 1, x + 17, y + 12, C.DIM); line(x + w - 1, y + h - 1, x + w - 18, y + 12, C.DIM);
+    heart(x + w / 2 - 3, y + h / 2 - 2, C.PINK);
+    if (Math.floor(now / 600) % 2) { const bx = x + w / 2 - 5, by = y + h / 2 - 4; rect(bx, by, 9, 1, C.PINK); rect(bx, by + 10, 9, 1, C.PINK); rect(bx, by, 1, 11, C.PINK); rect(bx + 8, by, 1, 11, C.PINK); }
+    textCenter(53, st.privateView ? (st.ownerName ? 'WAITING FOR ' + st.ownerName.toUpperCase().slice(0, 9) : 'NOT OPENED YET') : 'PRESS UP TO OPEN', C.DIM);
+  }
+  function line(x0, y0, x1, y1, c) {                // Bresenham, same as the board's drawLine
+    x0 |= 0; y0 |= 0; x1 |= 0; y1 |= 0; const dx = Math.abs(x1 - x0), sx = x0 < x1 ? 1 : -1, dy = -Math.abs(y1 - y0), sy = y0 < y1 ? 1 : -1; let e = dx + dy;
+    for (;;) { px(x0, y0, c); if (x0 === x1 && y0 === y1) break; const e2 = 2 * e; if (e2 >= dy) { e += dy; x0 += sx; } if (e2 <= dx) { e += dx; y0 += sy; } }
+  }
   function cornerIcons() {
     let x = W - 1;
     if (st.state === 'air') { x -= 6; blank(x - 1, 57, 7, 7); sprite(PLANE_MINI, x, 58, C.AMBER); }
-    if (st.unseen) { x -= 7; blank(x - 1, 56, 7, 8); heart(x, 57, C.PINK); }
+    if (st.unseen || needsOpen()) { x -= 7; blank(x - 1, 56, 7, 8); heart(x, 57, C.PINK); }
     if (st.visit) { x -= 10; blank(x - 1, 57, 10, 7); sprite(CAR, x, 58, C.PINK); }
   }
 
@@ -921,7 +946,24 @@ const FlightBoard = (() => {
     if (st.pendingOtto && now >= st.hackUntil) { const [c, sd] = st.pendingOtto; st.pendingOtto = null; herOtto(c, sd); }
     if (!forced && st.state !== 'boot' && now < st.hackUntil && !alarmPhase(now) && !inNight(now) && !liveOn(now)) hackOverlay(now);
   }
-  const slotNow = now => st.hackEgg && now < st.hackUntil ? st.hackSlot : Math.floor(now / SLOT_MS);
+  // Rotations (her view, Kodi's override, AUTO) start fresh on a full 10 s screen whenever they come back, so the board
+  // never flashes a half-finished screen or jumps back to one it just showed: after her news it starts on what the news
+  // was about, otherwise it carries on with the next screen. The screen holds still while Otto plays an easter egg.
+  const rot = { sig: '', prefer: '', start: 0, off: 0, eggAt: 0, held: false, last: {} };
+  const rotBreak = () => { rot.sig = ''; };
+  function rotPick(mode, list, now) {
+    const sig = mode + ',' + list.join(','), egg = st.hackEgg && now < st.hackUntil;
+    if (egg && !rot.held) { rot.held = true; rot.eggAt = now; }
+    if (!egg && rot.held) { rot.held = false; rot.start += now - rot.eggAt; }
+    if (sig !== rot.sig) {
+      let first = rot.prefer ? list.indexOf(rot.prefer) : -1;
+      if (first < 0) first = list.indexOf(st.screenPrev);                                  // same screen still up: keep it
+      if (first < 0 && rot.last[mode]) { const i = list.indexOf(rot.last[mode]); if (i >= 0) first = (i + 1) % list.length; }
+      rot.off = Math.max(0, first); rot.start = now; rot.sig = sig; rot.prefer = '';
+    }
+    const s = list[(rot.off + Math.floor(((rot.held ? rot.eggAt : now) - rot.start) / SLOT_MS)) % list.length];
+    rot.last[mode] = s; return s;
+  }
   function baseFrame(now) {
     clear();
     if (forced) { forced(now); return; }
@@ -933,29 +975,29 @@ const FlightBoard = (() => {
     if (st.lastPh && !ph) { st.morningStart = now; st.morningUntil = now + MORNING_MS; }   // alarm just ended
     st.lastPh = ph;
     const live = liveOn(now), morning = now < (st.morningUntil || 0);
-    if (inNight(now) && !morning && !(st.board.night.wakeForHer && (live || now < st.announceUntil || now < st.takeoverUntil))) { nightScreen(now); return; }
-    if (live) { liveScreen(now); return; }
+    if (inNight(now) && !morning && !(st.board.night.wakeForHer && (live || now < st.announceUntil || now < st.takeoverUntil || now < (st.messageOnceUntil || 0)))) { rotBreak(); nightScreen(now); return; }
+    if (live) { rotBreak(); liveScreen(now); return; }
     const owner = showOwnerNow(now);
-    st.screenNow = '';
-    const key = [now < st.announceUntil, owner, now < st.interludeUntil, slotNow(now)].join();
-    if (key !== lastKey) { scrollX = W; lastKey = key; }
-    if (now < st.announceUntil) { announceScreen(now); return; }
-    if (morning) { if (Math.floor((now - st.morningStart) / SLOT_MS) % 2) dayScreen(now); else weatherScreen(); cornerIcons(); return; }
+    st.screenPrev = st.screenNow || st.screenPrev; st.screenNow = '';
+    const done = s => { st.screenNow = s; if (s !== lastKey) { scrollX = W; lastKey = s; } };   // restart scrolling text when the screen changes
+    if (now < st.announceUntil) { rotBreak(); rot.prefer = st.rotPrefer2 || ''; done('announce'); announceScreen(now); return; }
+    if (now < (st.messageOnceUntil || 0) && st.msg && st.msg.text) { rotBreak(); rot.prefer = st.rotPrefer2 || ''; done('message'); messageScreen(now); return; }
+    if (morning) { rotBreak(); const s = Math.floor((now - st.morningStart) / SLOT_MS) % 2 ? 'day' : 'weather'; done(s); if (s === 'day') dayScreen(now); else weatherScreen(); cornerIcons(); return; }
     if (owner || idleNow(now)) {
-      const list = owner ? st.board.screens : idleList(), s = list[slotNow(now) % list.length]; st.screenNow = s;
+      const s = owner ? rotPick('owner', st.board.screens, now) : rotPick('idle', idleList(), now); done(s);
       if (s === 'day') dayScreen(now); else if (s === 'weather') weatherScreen(); else if (s === 'stocks') stocksScreen(now);
       else if (s === 'week') weekScreen(now); else if (s === 'map') mapScreen(now); else if (s === 'stats') statsScreen();
       else if (s === 'drawing') { const g = st.board.drawing || ''; if (g.length === W * H) for (let i = 0; i < W * H; i++) { const v = parseInt(g[i], 16); if (v) fb[i] = PAL[v] || null; } }
       else textBox(st.board.text || 'HELLO', 0, 0, W, H, C.WHITE);
       cornerIcons(); return;
     }
+    if (st.drawing && now < (st.holdDrawing || 0)) { rotBreak(); done('drawing'); drawingScreen(); return; }
     const list = [];
+    if (needsOpen()) list.push('envelope');
     if (st.visit) list.push('visit');
     if (!st.visit || st.visit.kind !== 'here') list.push('flight');
-    if (st.msg && st.msg.text) list.push('message');
-    if (st.drawing) list.push('drawing');
-    const s = now < (st.holdDrawing || 0) && st.drawing ? 'drawing' : list[slotNow(now) % list.length]; st.screenNow = s;
-    if (s === 'visit') visitScreen(now); else if (s === 'message') messageScreen(now); else if (s === 'drawing') drawingScreen(); else flightScreen(now);
+    const s = rotPick('her', list, now); done(s);
+    if (s === 'visit') visitScreen(now); else if (s === 'envelope') envelopeScreen(now); else flightScreen(now);
   }
 
   // ---------- canvas output ----------
@@ -978,8 +1020,8 @@ const FlightBoard = (() => {
   // Render one still frame of a specific screen (used for the cat picker preview and the README previews)
   function renderStill(canvas, fn, t) { forced = fn; frame(t || Date.now()); forced = null; paint(canvas); }
 
-  return { showMs, W, H, mount, setFeed, setLive, paint, frame, renderStill, drawCat, clear, ANIM_IDS, anims: CATS.anims, state: st,
-    screens: { flightScreen, messageScreen, visitScreen, drawingScreen, announceScreen, dayScreen, weatherScreen, stocksScreen, weekScreen, mapScreen, statsScreen, wakeScreen, sunriseScreen, nightScreen } };
+  return { showMs, W, H, mount, setFeed, setLive, paint, frame, renderStill, drawCat, clear, ANIM_IDS, anims: CATS.anims, state: st, openMessage,
+    screens: { flightScreen, messageScreen, envelopeScreen, visitScreen, drawingScreen, announceScreen, dayScreen, weatherScreen, stocksScreen, weekScreen, mapScreen, statsScreen, wakeScreen, sunriseScreen, nightScreen } };
 })();
 </script>
 
@@ -1456,7 +1498,8 @@ let sendingNow = false;   // Send closes the pad, and the server already ends th
 
 function renderMsg(m) {
   if (!m) { $('current').textContent = 'Nothing showing right now.'; return; }
-  $('current').innerHTML = 'Showing now: <b>' + (m.cat ? (CAT_EMOJI[m.cat] || '🐈') + ' ' : '') + (m.drawing ? '✏️ ' : '') + (m.text || '').replace(/</g,'&lt;') + '</b>' +
+  const seen = m.text && !m.drawing ? (m.seenUtc ? ' <span style="color:#5ee08a">· Seen ✓ ' + new Date(m.seenUtc).toLocaleTimeString([], { hour:'numeric', minute:'2-digit' }) + '</span>' : ' <span style="opacity:.7">· Delivered</span>') : '';
+  $('current').innerHTML = 'Showing now: <b>' + (m.cat ? (CAT_EMOJI[m.cat] || '🐈') + ' ' : '') + (m.drawing ? '✏️ ' : '') + (m.text || '').replace(/</g,'&lt;') + '</b>' + seen +
     ' <a href="#" id="clear" style="color:var(--red);margin-left:6px">clear</a>';
   $('clear').onclick = ev => { ev.preventDefault(); send('', false); };
 }
@@ -1648,6 +1691,7 @@ function refreshMirror() {
   if (!$('pin').value) return;
   google.script.run.withSuccessHandler(d => {
     FlightBoard.setFeed(d);
+    if (d.privateView) renderMsg(d.message);       // her own view: keeps Delivered / Seen current
     $('mirrorLabel').textContent = d.boardLabel || 'The board';
     $('mirrorNote').textContent = d.ownerNote || '';
     $('mirrorWrap').style.display = '';
