@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = '634ff8dd';
+window.FW_APP_VER = 'bc09dcff';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -1517,7 +1517,11 @@ PAL.slice(1).forEach((hex, i) => {
 document.querySelectorAll('[data-size]').forEach(b => b.onclick = () => {
   size = +b.dataset.size; document.querySelectorAll('[data-size]').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); });
 $('eraser').onclick = () => { erasing = !erasing; $('eraser').classList.toggle('sel', erasing); };
-$('clearPad').onclick = () => { grid.fill(0); drawn = false; paint(); };
+$('clearPad').onclick = () => {
+  grid.fill(0); drawn = false; paint();
+  // Kodi's rule: Clear takes her drawing off the board right away (the board goes back to its normal screen)
+  if (liveSid && liveAt && !liveOff) { liveSent = ''; liveAt = 0; clearLive = true; $('liveNote').textContent = LIVE_HINT; }
+};
 $('drawToggle').onclick = () => { $('drawWrap').classList.toggle('open'); sizePad(); };
 window.addEventListener('resize', sizePad);
 const drawingHex = () => drawn && grid.some(v => v) ? Array.from(grid, v => v.toString(16)).join('') : '';
@@ -1526,7 +1530,7 @@ const drawingHex = () => drawn && grid.some(v => v) ? Array.from(grid, v => v.to
 // One small check runs every 1.2 s: it sends only when the drawing changed (or every 8 s to say "still here").
 // Closing the pad ends it; Send ends it on the server. If Kodi overrides the board, it stops and her Send still works.
 const LIVE_HINT = $('liveNote').textContent;
-let liveSid = '', liveSent = '', liveAt = 0, liveBusy = false, liveOff = false;
+let liveSid = '', liveSent = '', liveAt = 0, liveBusy = false, liveOff = false, clearLive = false;
 function liveCall(hex, sid, done) {
   liveBusy = true;
   google.script.run
@@ -1539,10 +1543,11 @@ function liveCall(hex, sid, done) {
 setInterval(() => {
   const open = $('drawWrap').classList.contains('open');
   if (!open) {
-    if (liveSid) { const sid = liveSid, had = liveAt; liveSid = ''; $('liveNote').textContent = LIVE_HINT; if (had && !liveOff && !sendingNow) liveCall('', sid); }
+    if (liveSid) { const sid = liveSid, had = liveAt; liveSid = ''; $('liveNote').textContent = LIVE_HINT; if ((had || clearLive) && !liveOff && !sendingNow) liveCall('', sid); clearLive = false; }
     return;
   }
-  if (!liveSid) { liveSid = Date.now().toString(36) + Math.random().toString(36).slice(2, 6); liveSent = ''; liveAt = 0; liveOff = false; }
+  if (!liveSid) { liveSid = Date.now().toString(36) + Math.random().toString(36).slice(2, 6); liveSent = ''; liveAt = 0; liveOff = false; clearLive = false; }
+  if (clearLive && !liveBusy && !liveOff) { clearLive = false; liveCall('', liveSid); return; }   // Clear: off the board (after any send in flight)
   if (liveOff || liveBusy || !drawn || !$('pin').value) return;
   const hex = Array.from(grid, v => v.toString(16)).join('');
   if (hex === liveSent && Date.now() - liveAt < 8000) return;
