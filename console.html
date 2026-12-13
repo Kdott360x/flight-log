@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = 'f53bed7f';
+window.FW_APP_VER = 'e443aa47';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -608,7 +608,7 @@ const FlightBoard = (() => {
     st.msg = m ? { id: m.id, text: m.led != null ? m.led : (m.text || ''), cat: m.cat === true ? 'random' : (m.cat || ''), seen: !!m.seenUtc } : null;
     st.drawing = m && m.drawing && m.drawing.length === W * H ? m.drawing : null;
     st.visit = d.visit ? { kind: d.visit.kind, set: ms(d.visit.setUtc), eta: ms(d.visit.etaUtc) } : null;
-    st.board = d.board || null; st.privateView = !!d.privateView; st.ownerName = d.ownerName || ''; st.place = d.place || null;
+    st.board = d.board || null; st.privateView = !!d.privateView; st.ownerName = d.ownerName || ''; st.herCopy = !!d.herCopy; st.place = d.place || null;
     if (st.board && st.board.alarmTest && !st.alarmTestSeen) { st.alarmTestSeen = true; st.alarmTestUntil = Date.now() + TEST_MS; }
     if (st.board && !st.board.alarmTest) st.alarmTestSeen = false;
     if (st.board && st.board.alarmStop) st.alarmTestUntil = 0;     // STOP in the console
@@ -945,7 +945,7 @@ const FlightBoard = (() => {
     line(x, y + h - 1, x + 17, y + 12, C.DIM); line(x + w - 1, y + h - 1, x + w - 18, y + 12, C.DIM);
     heart(x + w / 2 - 3, y + h / 2 - 2, C.PINK);
     if (Math.floor(now / 600) % 2) { const bx = x + w / 2 - 5, by = y + h / 2 - 4; rect(bx, by, 9, 1, C.PINK); rect(bx, by + 10, 9, 1, C.PINK); rect(bx, by, 1, 11, C.PINK); rect(bx + 8, by, 1, 11, C.PINK); }
-    textCenter(53, st.privateView ? (st.ownerName ? 'WAITING FOR ' + st.ownerName.toUpperCase().slice(0, 9) : 'NOT OPENED YET') : 'PRESS UP TO OPEN', C.DIM);
+    textCenter(53, st.privateView || st.herCopy ? (st.ownerName ? 'WAITING FOR ' + st.ownerName.toUpperCase().slice(0, 9) : 'NOT OPENED YET') : 'PRESS UP TO OPEN', C.DIM);
   }
   function line(x0, y0, x1, y1, c) {                // Bresenham, same as the board's drawLine
     x0 |= 0; y0 |= 0; x1 |= 0; y1 |= 0; const dx = Math.abs(x1 - x0), sx = x0 < x1 ? 1 : -1, dy = -Math.abs(y1 - y0), sy = y0 < y1 ? 1 : -1; let e = dx + dy;
