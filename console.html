@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = 'bc09dcff';
+window.FW_APP_VER = '85ba67be';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -295,7 +295,7 @@ const FlightBoard = (() => {
   const PLANE_MINI = ["..X..","..XX.","XXXXX","..XX.","..X.."];
   const CAR = ["..XXXX...",".X..X.X..","XXXXXXXXX","XXXXXXXXX",".OO...OO.",".OO...OO."];
   const HOUSE = ["...X...","..XXX..",".XXXXX.","XXXXXXX",".X...X.",".X.O.X.",".X.O.X.",".XXXXX."];
-  const SLOT_MS = 10000, ANNOUNCE_MS = 9000, TAKEOVER_MS = 10 * 60000, INTERLUDE_EVERY = 4 * 60000, INTERLUDE_MS = 8000, HACK_MS = 9000;
+  const NEWS_DELAY = 12000, SLOT_MS = 10000, ANNOUNCE_MS = 9000, TAKEOVER_MS = 10 * 60000, INTERLUDE_EVERY = 4 * 60000, INTERLUDE_MS = 8000, HACK_MS = 9000;
 
   // ---------- frame buffer ----------
   const fb = new Array(W * H).fill(null);
@@ -616,7 +616,7 @@ const FlightBoard = (() => {
 
   function setFeed(d) {
     if (!d || !d.state) return;
-    const prev = st.state, prevKeys = st.keys;
+    const prev = st.state, prevKeys = st.keys, prevCur = st.cur;
     st.state = d.state; st.name = String(d.name || 'SHE').toUpperCase();
     st.cur = d.flight ? { ...d.flight, dep: ms(d.flight.depUtc), arr: ms(d.flight.arrUtc) } : null;
     st.last = d.last || null;
@@ -630,20 +630,25 @@ const FlightBoard = (() => {
     if (st.board && !st.board.alarmTest) st.alarmTestSeen = false;
     if (st.board && st.board.alarmStop) st.alarmTestUntil = 0;     // STOP in the console
     const keys = { msg: m ? m.id : '', visit: d.visit ? d.visit.kind + d.visit.setUtc : '', rev: d.flightsRev || '', board: d.board ? d.board.rev || '' : '' };
+    const recent = t => t && Date.now() < t + NEWS_DELAY + TAKEOVER_MS;   // just opened: catch up on news still taking over
+    if (st.first) {
+      if (st.msg && m.sentUtc && recent(ms(m.sentUtc)) && (st.msg.text || st.drawing)) herUpdate('message', ms(m.sentUtc));
+      else if (st.visit && recent(st.visit.set)) herUpdate('visit', st.visit.set);
+    }
     if (!st.first) {
-      if (prev === 'next' && st.state === 'air') herUpdate('takeoff');
-      if (prev === 'air' && st.state !== 'air') herUpdate('landed');
+      if (prev === 'next' && st.state === 'air') herUpdate('takeoff', st.cur && st.cur.dep);
+      if (prev === 'air' && st.state !== 'air') herUpdate('landed', prevCur && prevCur.arr);
       if (keys.rev !== prevKeys.rev && keys.rev.length >= (prevKeys.rev || '').length) herUpdate('flight');
       if (keys.msg && keys.msg !== prevKeys.msg) {
-        if (st.msg && st.msg.cat && !st.msg.text && !st.drawing) herOtto(st.msg.cat, st.msg.id);
-        else herUpdate('message');
+        if (st.msg && st.msg.cat && !st.msg.text && !st.drawing) herOtto(st.msg.cat, st.msg.id, newsAt(ms(m.sentUtc)));
+        else herUpdate('message', ms(m.sentUtc));
       }
-      if (keys.visit && keys.visit !== prevKeys.visit) herUpdate('visit');
+      if (keys.visit && keys.visit !== prevKeys.visit) herUpdate('visit', st.visit.set);
       // Kodi opened her message (OPEN in the console or UP on the board): it plays once, then back to her flight
       if (keys.msg && keys.msg === prevKeys.msg && st.msg.seen && !wasSeen && st.msg.text && !st.opening) openMessage();
       if (st.opening && st.msg && st.msg.seen) st.opening = false;
       // Kodi just changed the board (override, release, or OK on "I'm here"): that wins over her takeover right away
-      if (keys.board && prevKeys.board && keys.board !== prevKeys.board) { st.takeoverUntil = 0; st.announceUntil = 0;
+      if (keys.board && prevKeys.board && keys.board !== prevKeys.board) { st.takeoverUntil = 0; st.announceUntil = 0; st.ottoAt = null;
         if (st.board && !st.board.alarmStop && !st.board.alarmTest) st.morningUntil = 0; }   // an override ends the morning view
     }
     st.keys = keys; st.first = false;
@@ -670,7 +675,8 @@ const FlightBoard = (() => {
     return { cat: pick, egg: pick.startsWith('egg_') };
   }
   // her Otto never cuts another Otto short (he'd vanish): it waits its turn and plays right after
-  function herOtto(cat, seed) {
+  function herOtto(cat, seed, at) {
+    if (at && Date.now() < at) { st.ottoAt = [cat, seed, at]; return; }      // starts with everyone else
     if (Date.now() < st.hackUntil) { st.pendingOtto = [cat, seed]; return; }
     const h = hackPick(cat, seed); catHack(h.cat, h.egg);
   }
@@ -705,23 +711,29 @@ const FlightBoard = (() => {
     if (here) st.opening = true;                     // the console's OPEN: the mirror plays it now, the server catches up
     st.messageOnceUntil = Date.now() + SLOT_MS; st.announceUntil = 0; st.unseen = false; st.rotPrefer2 = 'flight';
   }
-  function herUpdate(kind) {
+  // Her news starts at the same moment everywhere: NEWS_DELAY after the server's timestamp for it (the board checks
+  // every 10 s, so by then every screen has heard). Heard later than that, it picks up part way, like the others.
+  const newsAt = evt => evt ? evt + NEWS_DELAY : Date.now();
+  const takeoverOn = now => now >= (st.takeoverStart || 0) && now < st.takeoverUntil;
+  const announceOn = now => now >= (st.announceStart || 0) && now < st.announceUntil;
+  function herUpdate(kind, evt) {
     if (ownerLock() && !st.privateView) { if (kind === 'message') st.unseen = true; return; }
     const catMs = kind === 'message' && st.msg && st.msg.cat ? showMs(resolveCat(st.msg.cat, st.msg.id), W, 2) + 600 : 0;
-    st.announceKind = kind; st.announceStart = Date.now(); st.announceUntil = Date.now() + Math.max(ANNOUNCE_MS, catMs);
+    const at = newsAt(evt);
+    st.announceKind = kind; st.announceStart = at; st.announceUntil = at + Math.max(ANNOUNCE_MS, catMs); st.takeoverStart = at;
     // she just drew it live and tapped Send: it's already on screen, so keep showing the drawing with no MESSAGE! intro
     if (kind === 'message' && st.drawing) {         // a drawing holds the screen for its 1 minute (the server drops it after that)
       st.holdDrawing = st.announceUntil + 60000 - ANNOUNCE_MS;
-      if (Date.now() - (st.liveSeen || 0) < 60000) { st.announceUntil = 0; st.holdDrawing = Date.now() + 60000; }
+      if (Date.now() - (st.liveSeen || 0) < 60000) { st.announceUntil = 0; st.takeoverStart = Date.now(); st.holdDrawing = Date.now() + 60000; }
     }
-    st.takeoverUntil = Date.now() + (kind === 'visit' && st.visit && st.visit.kind === 'here' ? 5 * 60000 : TAKEOVER_MS);   // "I'm here": 5 min or Kodi's OK
+    st.takeoverUntil = at + (kind === 'visit' && st.visit && st.visit.kind === 'here' ? 5 * 60000 : TAKEOVER_MS);   // "I'm here": 5 min or Kodi's OK
     st.rotPrefer2 = kind === 'visit' ? 'visit' : kind === 'message' && needsOpen() ? 'envelope' : 'flight';
   }
   const herUrgent = () => st.state === 'air' || (st.visit && (st.visit.kind === 'way' || st.visit.kind === 'here'));
   function showOwnerNow(now) {
     if (st.privateView || !ownerActive()) return false;      // her phone never shows Kodi's private screens
     if (ownerLock()) return true;
-    if (now < st.takeoverUntil) return false;
+    if (takeoverOn(now)) return false;
     if (herUrgent() && Math.floor(now / 1000) % 60 >= 45) return false;
     return true;
   }
@@ -978,37 +990,60 @@ const FlightBoard = (() => {
   // ---------- what to show ----------
   // When she isn't flying, isn't coming over and hasn't just sent anything, and Kodi has no override up, the board
   // rotates the screens picked in the console (SETUP -> AUTO ROTATION). Her phone shows the same (Kodi's call, Dec 13).
-  const idleNow = now => !st.privateView && !!st.board && idleList().length > 0 && st.state !== 'air' && !st.visit && now >= st.takeoverUntil
-    && !(st.drawing && now < (st.holdDrawing || 0));
+  const idleNow = now => !st.privateView && !!st.board && idleList().length > 0 && st.state !== 'air' && !st.visit && !takeoverOn(now)
+    && !(st.drawing && now < (st.holdDrawing || 0) && now >= (st.takeoverStart || 0));
   const idleList = () => (st.board.idle || ['day', 'flight', 'weather', 'stocks', 'week']).filter(s => (s !== 'stocks' || (st.board.stocks || []).length) && (s !== 'flight' || (st.state === 'next' && st.cur)));
   let lastKey = '', forced = null;
+  // Every 3 minutes of the clock Otto wanders through on his own, the same routine on the board and every mirror
+  // (picked from the time), but only when it's quiet: no her news, live drawing, drawing, alarm, night or other Otto.
+  const AMBIENT_MS = 180000;
+  function ambientOtto(now) {
+    const k = Math.floor(now / AMBIENT_MS);
+    if (k === st.ambientK) return;
+    const first = st.ambientK == null; st.ambientK = k;
+    if (first || now - k * AMBIENT_MS > 2000 || forced || st.state === 'boot' || st.privateView) return;
+    const quiet = now >= st.hackUntil && !st.pendingOtto && !st.ottoAt && !liveOn(now) && !announceOn(now) && !takeoverOn(now)
+      && now >= (st.messageOnceUntil || 0) && !(st.drawing && now < (st.holdDrawing || 0)) && st.screenNow !== 'drawing'
+      && !alarmPhase(now) && !inNight(now);
+    if (quiet) catHack(ANIM_IDS[(k * 7) % ANIM_IDS.length], false);
+  }
   function frame(now) {
     baseFrame(now);
+    if (st.ottoAt && now >= st.ottoAt[2]) { const [c, sd] = st.ottoAt; st.ottoAt = null; herOtto(c, sd); }
     if (st.pendingOtto && now >= st.hackUntil) { const [c, sd] = st.pendingOtto; st.pendingOtto = null; herOtto(c, sd); }
+    ambientOtto(now);
     if (!forced && st.state !== 'boot' && now < st.hackUntil && !alarmPhase(now) && !inNight(now) && !liveOn(now)) hackOverlay(now);
   }
-  // Rotations (her view, Kodi's override, AUTO) start fresh on a full 10 s screen whenever they come back, so the board
-  // never flashes a half-finished screen or jumps back to one it just showed: after her news it starts on what the news
-  // was about, otherwise it carries on with the next screen. The screen holds still while Otto plays an easter egg.
-  const rot = { sig: '', prefer: '', start: 0, off: 0, eggAt: 0, held: false, last: {} };
+  // Rotations run on the real time of day, so the board and every phone mirror show the same screen at the same moment
+  // (each screen's slot is counted from midnight UTC, the same on every device). A rotation that comes back (after her
+  // news, an override...) starts with what the news was about for one full slot; and it never opens on a screen with
+  // less than 5 s left, or on the one it just showed: it shows the next one early instead.
+  const RESUME_MIN = 5000;
+  const rot = { sig: '', r: 0, pref: '', prefer: '', start: 0 };
   const rotBreak = () => { rot.sig = ''; };
-  function rotPick(mode, list, now) {
-    const sig = mode + ',' + list.join(','), egg = st.hackEgg && now < st.hackUntil;
-    if (egg && !rot.held) { rot.held = true; rot.eggAt = now; }
-    if (!egg && rot.held) { rot.held = false; rot.start += now - rot.eggAt; }
-    if (sig !== rot.sig) {
-      let first = rot.prefer ? list.indexOf(rot.prefer) : -1;
-      if (first < 0) first = list.indexOf(st.screenPrev);                                  // same screen still up: keep it
-      if (first < 0 && rot.last[mode]) { const i = list.indexOf(rot.last[mode]); if (i >= 0) first = (i + 1) % list.length; }
-      rot.off = Math.max(0, first); rot.start = now; rot.sig = sig; rot.prefer = '';
-    }
-    // each screen stays up for its own time (the ticker until every symbol has crawled past once), then the next one
-    const t = rot.held ? rot.eggAt : now;
-    for (let k = 0; k < list.length && t - rot.start >= screenMs(list[rot.off % list.length]); k++) { rot.start += screenMs(list[rot.off % list.length]); rot.off = (rot.off + 1) % list.length; }
-    const s = list[rot.off % list.length];
-    rot.last[mode] = s; return s;
+  function rotAt(list, t) {                        // the screen the clock gives at time t: index, start, end
+    const d = list.map(screenMs), cyc = d.reduce((a, b) => a + b, 0);
+    let x = ((t % cyc) + cyc) % cyc, s = t - x, i = 0;
+    while (x >= d[i]) { x -= d[i]; s += d[i]; i++; }
+    return { i, s, e: s + d[i] };
   }
-  const onScreenMs = now => (rot.held ? rot.eggAt : now) - rot.start;   // how long this screen has been up (paused while Otto plays)
+  function rotPick(mode, list, now) {
+    const sig = mode + ',' + list.join(',');
+    if (sig !== rot.sig) {
+      rot.r = st.screenPrev ? now : 0; rot.was = st.screenPrev;
+      // just opened after her news already played elsewhere: line up with where the others are
+      if (!st.screenPrev && mode === 'her' && st.announceUntil && now >= st.announceUntil && now < st.takeoverUntil) { rot.r = st.announceUntil; rot.prefer = st.rotPrefer2 || ''; }
+      rot.pref = list.includes(rot.prefer) ? rot.prefer : ''; rot.prefer = ''; rot.sig = sig;
+    }
+    let r = rot.r;
+    if (rot.pref) { if (now < r + screenMs(rot.pref)) { rot.start = r; return rot.pref; } r += screenMs(rot.pref); }
+    const a = rotAt(list, r), skip = r > a.s && (a.e - r < RESUME_MIN || list[a.i] === rot.pref || list[a.i] === rot.was && !rot.pref && rot.r);
+    if (skip && now < a.e) { rot.start = r; return list[(a.i + 1) % list.length]; }
+    const b = rotAt(list, now);
+    rot.start = skip && b.s === a.e && b.i === (a.i + 1) % list.length ? r : b.s;
+    return list[b.i];
+  }
+  const onScreenMs = now => now - rot.start;     // how long this screen has been up
   const slotMs = () => Math.max(5, Math.min(120, +(st.board && st.board.slot) || 20)) * 1000;
   const crawlSegs = list => list.map(q => ({ t: `${q.sym} ${q.price.toFixed(2)} `, c: (q.chg >= 0 ? '+' : '') + q.chg.toFixed(1) + '%', up: q.chg >= 0 }));
   const crawlTotal = () => crawlSegs((st.board && st.board.stocks) || []).reduce((a, q) => a + textW(q.t) + textW(q.c) + 12, 0);
@@ -1024,12 +1059,12 @@ const FlightBoard = (() => {
     if (st.lastPh && !ph) { st.morningStart = now; st.morningUntil = now + MORNING_MS; }   // alarm just ended
     st.lastPh = ph;
     const live = liveOn(now), morning = now < (st.morningUntil || 0);
-    if (inNight(now) && !morning && !(st.board.night.wakeForHer && (live || now < st.announceUntil || now < st.takeoverUntil || now < (st.messageOnceUntil || 0)))) { rotBreak(); nightScreen(now); return; }
+    if (inNight(now) && !morning && !(st.board.night.wakeForHer && (live || announceOn(now) || takeoverOn(now) || now < (st.messageOnceUntil || 0)))) { rotBreak(); nightScreen(now); return; }
     if (live) { rotBreak(); liveScreen(now); return; }
     const owner = showOwnerNow(now);
     st.screenPrev = st.screenNow || st.screenPrev; st.screenNow = '';
     const done = s => { st.screenNow = s; if (s !== lastKey) { scrollX = W; lastKey = s; } };   // restart scrolling text when the screen changes
-    if (now < st.announceUntil) { rotBreak(); rot.prefer = st.rotPrefer2 || ''; done('announce'); announceScreen(now); return; }
+    if (announceOn(now)) { rotBreak(); rot.prefer = st.rotPrefer2 || ''; done('announce'); announceScreen(now); return; }
     if (now < (st.messageOnceUntil || 0) && st.msg && st.msg.text) { rotBreak(); rot.prefer = st.rotPrefer2 || ''; done('message'); messageScreen(now); return; }
     if (morning) { rotBreak(); const s = Math.floor((now - st.morningStart) / slotMs()) % 2 ? 'day' : 'weather'; done(s); if (s === 'day') dayScreen(now); else weatherScreen(); cornerIcons(); return; }
     if (owner || idleNow(now)) {
@@ -1040,7 +1075,7 @@ const FlightBoard = (() => {
       else textBox(st.board.text || 'HELLO', 0, 0, W, H, C.WHITE);
       cornerIcons(); return;
     }
-    if (st.drawing && now < (st.holdDrawing || 0)) { rotBreak(); done('drawing'); drawingScreen(); return; }
+    if (st.drawing && now < (st.holdDrawing || 0) && now >= (st.takeoverStart || 0)) { rotBreak(); done('drawing'); drawingScreen(); return; }
     const list = [];
     if (needsOpen()) list.push('envelope');
     if (st.visit) list.push('visit');
@@ -1355,6 +1390,8 @@ try {
 } catch (e) {}
 if (pin()) load(); else $('pinBox').style.display = '';
 setInterval(() => { if (!document.hidden && data) load(); }, 30000);
+// the mirror checks as often as the board (every 10 s) so it hears her news in time to show it with the board
+setInterval(() => { if (!document.hidden && data) refreshMirror(); }, 8000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && data) load(); });
 </script>
 </body>
