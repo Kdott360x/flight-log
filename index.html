@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = '6951c2ab';
+window.FW_APP_VER = 'be7ab403';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -163,7 +163,7 @@ window.FW_APP_VER = '6951c2ab';
 
   <div class="card">
     <div class="meta">Message on the desk</div>
-    <input id="mtext" maxlength="80" placeholder="miss you! 💛" style="margin-top:8px">
+    <input id="mtext" maxlength="80" style="margin-top:8px">
     <label style="margin-top:12px">🐈 Add Otto</label>
     <div class="cats" id="catPicker"></div>
     <button class="tool" id="drawToggle" style="margin-top:12px">✏️ Draw something</button>
