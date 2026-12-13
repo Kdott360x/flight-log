@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = 'c50964b3';
+window.FW_APP_VER = '39f760b4';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -80,6 +80,7 @@ window.FW_APP_VER = 'c50964b3';
   .cat input { width:20px; height:20px; -webkit-appearance:checkbox; appearance:auto; accent-color:var(--accent); }
   .btns { display:flex; gap:10px; } .btns button { flex:1; }
   .ghost { background:transparent; color:var(--text); border:1px solid var(--line); }
+  .ghost.on { border-color:var(--accent); color:var(--accent); }
   #pad { width:100%; aspect-ratio:2/1; background:#000; border-radius:8px; touch-action:none; display:block; margin-top:12px; }
   .tools { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; align-items:center; }
   .sw { width:30px; height:30px; border-radius:50%; border:2px solid transparent; padding:0; margin:0; }
@@ -102,6 +103,15 @@ window.FW_APP_VER = 'c50964b3';
   .cats { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
   .cats .tool { padding:6px 9px; }
   .current { font-size:14px; color:var(--dim); margin-top:10px; }
+  .state { display:inline-flex; align-items:center; gap:6px; margin-top:6px; padding:4px 10px; border-radius:999px; font-size:13px;
+           border:1px solid var(--line); color:var(--text); }
+  .state::before { content:''; width:7px; height:7px; border-radius:50%; background:var(--dim); flex:none; }
+  .state.queued::before { background:var(--accent); animation:pulse 1s ease-in-out infinite alternate; }
+  .state.live::before, .state.seen::before { background:#2ee65c; box-shadow:0 0 6px #2ee65c; }
+  .state.wait::before { background:var(--accent); }
+  .state.seen { color:#5ee08a; }
+  @keyframes pulse { from { opacity:.35; } to { opacity:1; } }
+  .tool:disabled, .ghost:disabled { opacity:.45; }
   .current b { color:var(--text); font-weight:600; }
 </style>
 </head>
@@ -148,6 +158,7 @@ window.FW_APP_VER = 'c50964b3';
       <button class="tool" data-eta="30">30m</button><button class="tool" data-eta="45">45m</button><button class="tool" data-eta="60">1h</button>
     </div>
     <div class="current" id="visitNow"></div>
+    <div class="msg" id="visitNote" style="min-height:0"></div>
   </div>
 
   <div class="card">
@@ -1601,7 +1612,9 @@ $('eraser').onclick = () => { erasing = !erasing; $('eraser').classList.toggle('
 $('clearPad').onclick = () => {
   grid.fill(0); drawn = false; paint();
   // Kodi's rule: Clear takes her drawing off the board right away (the board goes back to its normal screen)
-  if (liveSid && liveAt && !liveOff) { liveSent = ''; liveAt = 0; clearLive = true; $('liveNote').textContent = LIVE_HINT; }
+  // and closes the pad. The 1.2 s check sees the pad closed and sends the clear.
+  if (liveSid && liveAt && !liveOff) { liveSent = ''; liveAt = 0; clearLive = true; }
+  $('liveNote').textContent = LIVE_HINT; $('drawWrap').classList.remove('open');
 };
 $('drawToggle').onclick = () => { $('drawWrap').classList.toggle('open'); sizePad(); };
 window.addEventListener('resize', sizePad);
@@ -1637,19 +1650,55 @@ setInterval(() => {
 }, 1200);
 let sendingNow = false;   // Send closes the pad, and the server already ends the live drawing for that
 
-function renderMsg(m) {
-  if (!m) { $('current').textContent = 'Nothing showing right now.'; return; }
-  const seen = m.text && !m.drawing ? (m.seenUtc ? ' <span style="color:#5ee08a">· Seen ✓ ' + new Date(m.seenUtc).toLocaleTimeString([], { hour:'numeric', minute:'2-digit' }) + '</span>' : ' <span style="opacity:.7">· Delivered</span>') : '';
-  $('current').innerHTML = 'Showing now: <b>' + (m.cat ? (CAT_EMOJI[m.cat] || '🐈') + ' ' : '') + (m.drawing ? '✏️ ' : '') + (m.text || '').replace(/</g,'&lt;') + '</b>' + seen +
-    ' <a href="#" id="clear" style="color:var(--red);margin-left:6px">clear</a>';
-  $('clear').onclick = ev => { ev.preventDefault(); send('', false); };
+// ---- what she sent, and where it is now, so she can see it landed and never needs to tap again ----
+// The board shows her news NEWS_DELAY after the server got it (same on the board and every mirror).
+const NEWS_DELAY = 12000, DRAW_MS = 60000;
+const hm = iso => new Date(iso).toLocaleTimeString([], { hour:'numeric', minute:'2-digit' });
+let lastMsg = null, sending = false, replaceArm = 0;
+const unopenedNote = () => !!(lastMsg && lastMsg.text && !lastMsg.drawing && !lastMsg.seenUtc);
+function msgState(m, now) {
+  const sent = Date.parse(m.sentUtc) || now, at = sent + NEWS_DELAY;
+  if (now < at) return ['queued', 'Queued · on the board in ' + Math.ceil((at - now) / 1000) + 's'];
+  if (m.drawing) { const left = sent + DRAW_MS - now;
+    return left > 0 ? ['live', 'On the board now · ' + Math.ceil(left / 1000) + 's left'] : ['done', 'Shown ✓ (drawings stay up a minute)']; }
+  if (m.text) return m.seenUtc ? ['seen', 'Seen ✓ ' + hm(m.seenUtc)] : ['wait', "💌 In Kodi's envelope · waiting for Kodi to open it"];
+  return ottoUntil > now ? ['live', "Otto's on the board now"] : ['done', 'Otto delivered ✓'];
 }
-function send(text, cat, drawing) {
+function renderMsg(m) {
+  lastMsg = m || null;
+  if (!m) { $('current').textContent = 'Nothing showing right now.'; return; }
+  const [cls, words] = msgState(m, Date.now());
+  $('current').innerHTML = 'Latest: <b>' + (m.cat ? (CAT_EMOJI[m.cat] || '🐈') + ' ' : '') + (m.drawing ? '✏️ ' : '') + (m.text || (m.cat && !m.drawing ? 'Otto' : '')).replace(/</g,'&lt;') + '</b>' +
+    ' <a href="#" id="clear" style="color:var(--red);margin-left:6px">clear</a><br><span class="state ' + cls + '" id="msgState">' + words + '</span>';
+  $('clear').onclick = ev => { ev.preventDefault(); send('', false); };
+  // reopening the app while Otto is still out there keeps his buttons on cooldown
+  if (m.cat && !sending) { const sent = Date.parse(m.sentUtc); if (sent + NEWS_DELAY + ottoMs(m.cat) > Date.now() && ottoFor !== m.sentUtc) ottoBusy(m.cat, m.sentUtc); }
+}
+// keep the status line ticking (queued countdown, drawing time left)
+setInterval(() => {
+  if (document.hidden || !lastMsg || !$('msgState')) return;
+  const [cls, words] = msgState(lastMsg, Date.now());
+  $('msgState').className = 'state ' + cls; $('msgState').textContent = words;
+}, 1000);
+// While a send is on its way both buttons are locked, so a slow connection can't turn one tap into three.
+function setSending(on, from) {
+  sending = on;
+  $('send').disabled = $('justCat').disabled = on;
+  if (on) { (from === 'cat' ? $('justCat') : $('send')).textContent = 'Sending…'; return; }
+  if ($('send').textContent === 'Sending…') $('send').textContent = 'Send';
+  if ($('justCat').textContent === 'Sending…') $('justCat').textContent = 'Send Otto 🐈';
+}
+function send(text, cat, drawing, from, onOk) {
+  if (sending) return;
+  const clearing = !(text || cat || drawing);
   $('mmsg').className = 'msg'; $('mmsg').textContent = '';
+  setSending(true, from);
   google.script.run
-    .withSuccessHandler(r => { render(r); $('mmsg').textContent = (text || cat || drawing) ? 'Sent ✓' : 'Cleared';
-      if (cat && !text && !drawing) ottoBusy(cat); })
-    .withFailureHandler(err => { if (authFail(err)) return; $('mmsg').className = 'msg err'; $('mmsg').textContent = err.message; })
+    .withSuccessHandler(r => { setSending(false); replaceArm = 0; if (onOk) onOk();
+      if (!clearing && from !== 'cat') { $('send').textContent = 'Sent ✓'; setTimeout(() => { if (!sending && $('send').textContent === 'Sent ✓') $('send').textContent = 'Send'; }, 2500); }
+      if (cat && r.message) ottoBusy(cat, r.message.sentUtc);
+      render(r); if (clearing) $('mmsg').textContent = 'Cleared'; })
+    .withFailureHandler(err => { setSending(false); if (authFail(err)) return; $('mmsg').className = 'msg err'; $('mmsg').textContent = err.message + ' (nothing was sent, try again)'; })
     .sendMessage($('pin').value, text, cat, drawing || '');
 }
 // ---- cat picker (the chip she taps is the whole picker; no preview, Kodi's call) ----
@@ -1665,40 +1714,66 @@ function pickCat(id) {
 });
 
 $('send').onclick = () => {
+  if (sending) return;
   const t = $('mtext').value.trim(), c = catChoice, d = drawingHex();
-  if (!t && !c && !d) return;
-  if (!t && c && !d && ottoUntil > Date.now()) return ottoNag();
+  if (!t && !c && !d) { $('mmsg').className = 'msg'; $('mmsg').textContent = 'Type a note, pick Otto or draw something first'; return; }
+  if (c && ottoUntil > Date.now()) return ottoNag();
+  // her last note is still waiting in the envelope: one more tap replaces it, so ask once
+  if (unopenedNote() && Date.now() > replaceArm) {
+    replaceArm = Date.now() + 8000;
+    $('send').textContent = 'Replace note';
+    $('mmsg').className = 'msg'; $('mmsg').textContent = "Kodi hasn't opened your last note yet. Sending now replaces it. Tap Replace note to send anyway.";
+    setTimeout(() => { if (!sending && Date.now() >= replaceArm && $('send').textContent === 'Replace note') { $('send').textContent = 'Send'; $('mmsg').textContent = ''; } }, 8100);
+    return;
+  }
   sendingNow = true; setTimeout(() => sendingNow = false, 2000);
-  send(t, c, d); $('mtext').value = ''; pickCat('');
-  grid.fill(0); drawn = false; paint(); $('drawWrap').classList.remove('open');
+  send(t, c, d, 'send', () => { $('mtext').value = ''; pickCat(''); grid.fill(0); drawn = false; paint(); $('drawWrap').classList.remove('open'); });
 };
-$('justCat').onclick = () => { if (ottoUntil > Date.now()) return ottoNag(); send('', catChoice || 'random'); pickCat(''); };
-// Otto (the cat) on his own sneaks onto the board for a few seconds. While he's out there, his buttons say so,
-// so she can see it worked and doesn't send him again and again.
-let ottoUntil = 0, ottoTimer = null;
-function ottoBusy(cat) {
-  const ms = (cat === 'random' || cat === true ? 20000 : FlightBoard.showMs(cat, FlightBoard.W, 1)) + 1200;
-  ottoUntil = Date.now() + ms; clearInterval(ottoTimer);
+$('justCat').onclick = () => {
+  if (sending) return; if (ottoUntil > Date.now()) return ottoNag();
+  // Otto on his own also takes the place of a note that's still waiting in the envelope, so ask once here too
+  if (unopenedNote() && Date.now() > replaceArm) {
+    replaceArm = Date.now() + 8000;
+    $('mmsg').className = 'msg'; $('mmsg').textContent = "Kodi hasn't opened your last note yet, and Otto would replace it. Tap Send Otto again to send him anyway.";
+    setTimeout(() => { if (Date.now() >= replaceArm && /Otto would replace/.test($('mmsg').textContent)) $('mmsg').textContent = ''; }, 8100);
+    return;
+  }
+  send('', catChoice || 'random', '', 'cat', () => pickCat(''));
+};
+// Otto (the cat) sneaks onto the board a few seconds after she sends him, plays, and leaves. Until he's gone his buttons
+// count it down ("coming…", then "on the board…"), so she can see it worked and doesn't send him again and again.
+let ottoUntil = 0, ottoTimer = null, ottoFor = '';
+const ottoMs = cat => cat === 'random' || cat === true ? 20000 : FlightBoard.showMs(cat, FlightBoard.W, 1);
+function ottoBusy(cat, sentIso) {
+  const sent = Date.parse(sentIso) || Date.now(), startAt = sent + NEWS_DELAY;
+  ottoFor = sentIso || ''; ottoUntil = startAt + ottoMs(cat) + 1200; clearInterval(ottoTimer);
   document.querySelectorAll('#catPicker .tool').forEach(b => b.classList.add('busy'));
   const tick = () => {
-    const left = Math.ceil((ottoUntil - Date.now()) / 1000);
-    if (left > 0) { $('justCat').textContent = '🐾 Otto\'s on the board… ' + left + 's'; $('justCat').classList.add('busy'); return; }
+    const now = Date.now();
+    if (now < startAt) { $('justCat').textContent = '🐾 Otto\'s coming… ' + Math.ceil((startAt - now) / 1000) + 's'; $('justCat').classList.add('busy'); return; }
+    if (now < ottoUntil) { $('justCat').textContent = '🐾 Otto\'s on the board… ' + Math.ceil((ottoUntil - now) / 1000) + 's'; $('justCat').classList.add('busy'); return; }
     clearInterval(ottoTimer); $('justCat').textContent = 'Otto delivered ✓';
     document.querySelectorAll('#catPicker .tool').forEach(b => b.classList.remove('busy'));
-    setTimeout(() => { if (ottoUntil <= Date.now()) { $('justCat').textContent = 'Send Otto 🐈'; $('justCat').classList.remove('busy'); } }, 2500);
+    setTimeout(() => { if (ottoUntil <= Date.now() && !sending) { $('justCat').textContent = 'Send Otto 🐈'; $('justCat').classList.remove('busy'); } }, 2500);
   };
   tick(); ottoTimer = setInterval(tick, 250);
 }
-function ottoNag() { $('mmsg').className = 'msg'; $('mmsg').textContent = 'Otto is busy on the board right now 🐾'; }
+function ottoNag() {
+  const now = Date.now();
+  $('mmsg').className = 'msg';
+  $('mmsg').textContent = 'Otto\'s still busy with your last one 🐾 He\'s free again in ' + Math.max(1, Math.ceil((ottoUntil - now) / 1000)) + 's.';
+}
 
 // ---- quick "flying now" ----
 let qMin = 120;
 document.querySelectorAll('[data-min]').forEach(b => b.onclick = () => {
   qMin = +b.dataset.min; document.querySelectorAll('[data-min]').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); });
 function quick(fn, ...args) {
-  $('qMsg').className = 'msg'; $('qMsg').textContent = 'Sending…';
-  google.script.run.withSuccessHandler(r => { render(r); $('qMsg').textContent = fn === 'landedNow' ? 'Welcome back ✓' : 'Have a good flight ✓'; })
-    .withFailureHandler(err => { if (authFail(err)) return; $('qMsg').className = 'msg err'; $('qMsg').textContent = err.message; })[fn]($('pin').value, ...args);
+  if ($('qGo').disabled) return;
+  const lock = on => { $('qGo').disabled = $('qLand').disabled = on; };
+  lock(true); $('qMsg').className = 'msg'; $('qMsg').textContent = 'Sending…';
+  google.script.run.withSuccessHandler(r => { lock(false); render(r); $('qMsg').textContent = fn === 'landedNow' ? 'Welcome back ✓' : 'Have a good flight ✓'; })
+    .withFailureHandler(err => { lock(false); if (authFail(err)) return; $('qMsg').className = 'msg err'; $('qMsg').textContent = err.message; })[fn]($('pin').value, ...args);
 }
 $('qGo').onclick = () => quick('flyingNow', { from: $('qFrom').value, to: $('qTo').value, flight: $('qFlight').value }, qMin);
 $('qLand').onclick = () => quick('landedNow');
@@ -1711,18 +1786,34 @@ $('etaGo').onclick = () => {
   if (d.getTime() < Date.now() - 5 * 60e3) d.setDate(d.getDate() + 1);
   visitCall('way', 0, d.toISOString());
 };
+const visitBtns = () => document.querySelectorAll('[data-visit], [data-eta], #etaGo');
+let visitBusy = false, lastVisit = null;
 function visitCall(kind, eta, etaIso) {
-  $('visitNow').textContent = 'Sending…';
-  google.script.run.withSuccessHandler(render)
-    .withFailureHandler(err => { if (authFail(err)) return; $('visitNow').innerHTML = '<span class="err">' + err.message + '</span>'; })
+  if (visitBusy) return;
+  // the same status is already up: say so instead of sending it again (a new ETA is a real change, so that goes)
+  if (kind && lastVisit && lastVisit.kind === kind && kind !== 'way') {
+    $('visitNote').textContent = 'Already on the board ✓ No need to send it again.'; return;
+  }
+  visitBusy = true; visitBtns().forEach(b => b.disabled = true);
+  $('visitNote').textContent = ''; $('visitNow').textContent = 'Sending…';
+  const done = () => { visitBusy = false; visitBtns().forEach(b => b.disabled = false); };
+  google.script.run.withSuccessHandler(r => { done(); render(r); })
+    .withFailureHandler(err => { done(); if (authFail(err)) return; $('visitNow').innerHTML = '<span class="err">' + err.message + ' (nothing was sent, try again)</span>'; })
     .setVisit($('pin').value, kind, eta || 0, etaIso || '');
 }
 document.querySelectorAll('[data-visit]').forEach(b => b.onclick = () => visitCall(b.dataset.visit));
 document.querySelectorAll('[data-eta]').forEach(b => b.onclick = () => visitCall('way', +b.dataset.eta));
 function renderVisit(v, ack) {
+  lastVisit = v || null;
+  document.querySelectorAll('[data-visit]').forEach(b => b.classList.toggle('on', !!v && b.dataset.visit === v.kind));
   if (!v) { $('visitNow').innerHTML = ack ? '<b>' + (ack.by || 'Kodi').replace(/</g, '&lt;') + ' saw it 👍</b> ' + new Date(ack.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''; return; }
   const words = { soon: 'Heading over soon', way: 'On my way, there ~' + new Date(v.etaUtc).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), here: "I'm here!" };
-  $('visitNow').innerHTML = 'Showing now: <b>' + words[v.kind] + '</b> <a href="#" id="visitClear" style="color:var(--red);margin-left:6px">clear</a>';
+  const at = (Date.parse(v.setUtc) || 0) + NEWS_DELAY, now = Date.now();
+  const st = now < at ? ['queued', 'Queued · on the board in a few seconds']
+    : v.kind === 'here' ? ['wait', "On the board until Kodi taps OK"] : ['live', 'On the board now'];
+  $('visitNow').innerHTML = 'Latest: <b>' + words[v.kind] + '</b> <a href="#" id="visitClear" style="color:var(--red);margin-left:6px">clear</a>' +
+    '<br><span class="state ' + st[0] + '">' + st[1] + '</span>';
+  if (now < at) { clearTimeout(renderVisit.t); renderVisit.t = setTimeout(() => { if (lastVisit === v) renderVisit(v, ack); }, at - now + 200); }
   $('visitClear').onclick = ev => { ev.preventDefault(); visitCall(''); };
 }
 
