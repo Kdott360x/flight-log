@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <script src="config.js?v=64e6d7a0"></script>
 <script>
-window.FW_APP_VER = '39f760b4';
+window.FW_APP_VER = '6951c2ab';
 (function () {
   function check() {
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
@@ -604,11 +604,21 @@ const FlightBoard = (() => {
       else { yx = Math.max(g.ya, cx + 16 * s); yl = ball; }
       sprite(SP('yarn'), x + Math.round(yx), ground - 5 * s - yl, null, s);
     }
-    const fi = g.fr[Math.floor(t / g.fms) % g.fr.length], fr = SP(fi), sw = fr[0].length * s, sh = fr.length * s;
-    const lift = Math.round(g.l0 + (g.l1 - g.l0) * k + g.arc * Math.sin(Math.PI * k)), wig = g.wiggle && Math.floor(t / 100) % 2 ? s : 0;
+    // petted on her phone: a slow blink if he's facing her or sitting, a little purr shiver, and hearts (her mirror only)
+    const pet = st.pet && frameAt < st.pet.until ? frameAt - st.pet.start : -1;
+    let fi = g.fr[Math.floor(t / g.fms) % g.fr.length];
+    if (pet >= 0 && pet % 2600 > 300 && pet % 2600 < 1000) fi = fi === 'front' ? 'frontBlink' : fi === 'sit0' ? 'sitBlink' : fi;
+    const fr = SP(fi), sw = fr[0].length * s, sh = fr.length * s;
+    const purr = pet >= 0 && g.x0 === g.x1 && Math.floor(frameAt / 90) % 2 ? 1 : 0;   // only while he stands still
+    const lift = Math.round(g.l0 + (g.l1 - g.l0) * k + g.arc * Math.sin(Math.PI * k)), wig = (g.wiggle && Math.floor(t / 100) % 2 ? s : 0) + purr;
     let cy = ground - sh - lift; const left = x + Math.round(cx - sw / 2) + wig;
     if (g.plane) { cy = y + Math.floor((h - sh) / 2) + 2 * s + Math.round(Math.sin(t / 300) * s + Math.sin(t / 1400) * 3 * s); sprite(SP('faceSmall'), left + 15 * s, cy - 3 * s, null, s); }
     sprite(fr, left, cy, null, s, g.flip);
+    st.catBox = { x: left, y: cy, w: sw, h: sh, t: frameAt };
+    if (pet >= 0) for (let j = 0; j < 4; j++) { const ph = pet / 1000 - j * 0.45;
+      if (ph < 0 || ph > 1.5) continue;
+      const hx = left + Math.round(sw / 2) + (j % 2 ? 2 : -6) + Math.round(Math.sin(ph * 4 + j) * 2), hy = cy - 4 - Math.round(ph * 9);
+      if (hy > y - 6) sprite(SP('heart'), hx, hy, null, 1); }
     if (g.fx === 'zzz') for (let j = 0; j < 3; j++) { const ph = ((t / 1000) + j * 0.8) % 2.4;
       const zx = left + sw - 3 * s + Math.round(ph * 5 * s), zy = cy - 2 - Math.round(ph * 7 * s);
       if (zy > y - 2) glyph(j === 2 ? 'Z' : 'z', zx, zy, ph < 1.8 ? '#a8c8ff' : '#4a5a80', 1); }
@@ -1053,7 +1063,9 @@ const FlightBoard = (() => {
       && !alarmPhase(now) && !inNight(now);
     if (quiet) catHack(ANIM_IDS[(k * 7) % ANIM_IDS.length], false);
   }
+  let frameAt = 0;
   function frame(now) {
+    frameAt = now; st.catBox = null;
     baseFrame(now);
     if (st.ottoAt && now >= st.ottoAt[2]) { const [c, sd] = st.ottoAt; st.ottoAt = null; herOtto(c, sd); }
     if (st.pendingOtto && now >= st.hackUntil) { const [c, sd] = st.pendingOtto; st.pendingOtto = null; herOtto(c, sd); }
@@ -1150,7 +1162,15 @@ const FlightBoard = (() => {
   // Render one still frame of a specific screen (used for the cat picker preview and the README previews)
   function renderStill(canvas, fn, t) { forced = fn; frame(t || Date.now()); forced = null; paint(canvas); }
 
-  return { showMs, W, H, mount, setFeed, setLive, paint, frame, renderStill, drawCat, clear, ANIM_IDS, anims: CATS.anims, state: st, openMessage,
+  // Her phone: a tap or stroke on Otto (in board pixels) pets him. Only on this phone; the board and other mirrors don't change.
+  function pet(px, py) {
+    const b = st.catBox, now = Date.now();
+    if (!b || now - b.t > 250 || px < b.x - 4 || px > b.x + b.w + 4 || py < b.y - 4 || py > b.y + b.h + 4) return false;
+    if (!st.pet || now > st.pet.until) st.pet = { start: now, until: now + 2600 };
+    else st.pet.until = Math.min(st.pet.start + 8000, Math.max(st.pet.until, now + 1500));   // stroking keeps it going, up to 8 s
+    return true;
+  }
+  return { showMs, W, H, mount, pet, setFeed, setLive, paint, frame, renderStill, drawCat, clear, ANIM_IDS, anims: CATS.anims, state: st, openMessage,
     screens: { flightScreen, messageScreen, envelopeScreen, visitScreen, drawingScreen, announceScreen, dayScreen, weatherScreen, stocksScreen, weekScreen, mapScreen, statsScreen, wakeScreen, sunriseScreen, nightScreen } };
 })();
 </script>
